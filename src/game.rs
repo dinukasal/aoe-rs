@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai::AiState;
 use crate::entity::*;
+use crate::levels::{LEVELS, Objective};
 use crate::map::{GameMap, Terrain};
 use crate::player::Player;
 use crate::sfx::SfxEvent;
@@ -89,6 +90,8 @@ pub struct Game {
     pub rng: Rng,
     pub player: u32,
     pub bases: [Vec2; 2],
+    pub level_id: Option<usize>,
+    pub objective: Objective,
 
     // Input / view state owned here so rendering can read it.
     #[serde(skip, default)]
@@ -125,6 +128,8 @@ impl Game {
             rng: Rng::new(seed),
             player: 0,
             bases: [Vec2::ZERO; 2],
+            level_id: None,
+            objective: Objective::Conquest,
             placement: None,
             mouse_world: Vec2::ZERO,
             kills: 0,
@@ -136,6 +141,68 @@ impl Game {
         g.update_visibility();
         g.selected = g.units_of(0, Kind::Villager).into_iter().take(3).collect();
         g
+    }
+
+    /// Creates a campaign level. Extra starting forces are placed around the
+    /// two bases on the level's fixed map seed.
+    pub fn new_level(idx: usize) -> Self {
+        let level = LEVELS[idx];
+        let mut g = Self::new(level.seed);
+        g.level_id = Some(idx);
+        g.objective = level.objective;
+        g.players[0].resources = level.player_res;
+        g.players[1].resources = level.enemy_res;
+        g.players[0].age = level.player_age;
+        g.players[1].age = level.enemy_age;
+        g.players[0].age_target = None;
+        g.players[1].age_target = None;
+        g.ai.set_difficulty(
+            level.ai_villager_cap,
+            level.ai_army_threshold,
+            level.ai_attack_interval,
+        );
+        g.add_level_buildings(0, level.player_buildings);
+        g.add_level_buildings(1, level.enemy_buildings);
+        g.add_level_units(0, level.player_units);
+        g.add_level_units(1, level.enemy_units);
+        g.rebuild_blocked();
+        g.update_visibility();
+        g.selected = g.units_of(0, Kind::Villager);
+        g
+    }
+
+    fn add_level_units(&mut self, owner: u32, list: &[(Kind, u32)]) {
+        let base = self.bases[owner as usize];
+        for (kind, n) in list {
+            for _ in 0..*n {
+                let mut rng = self.rng;
+                let pos = self.find_spawn_spot(base, 5.0, &mut rng);
+                self.rng = rng;
+                self.spawn_unit(*kind, owner, pos);
+            }
+        }
+    }
+
+    fn add_level_buildings(&mut self, owner: u32, list: &[(Kind, u32)]) {
+        let base = self.bases[owner as usize];
+        let mut rng = self.rng;
+        for (kind, n) in list {
+            for _ in 0..*n {
+                let mut spot = None;
+                for _ in 0..30 {
+                    let center = base + rng.in_circle(7.0);
+                    if let Some(tile) = self.find_spot_near(*kind, center) {
+                        spot = Some(tile);
+                        break;
+                    }
+                }
+                if let Some(tile) = spot {
+                    self.spawn_building(*kind, owner, tile, true);
+                    self.rebuild_blocked();
+                }
+            }
+        }
+        self.rng = rng;
     }
 
     // -----------------------------------------------------------------
@@ -235,7 +302,10 @@ impl Game {
 
         // Forests.
         for _ in 0..8 {
-            let c = vec2(rng.range(6, MAP_W - 6) as f32, rng.range(6, MAP_H - 6) as f32);
+            let c = vec2(
+                rng.range(6, MAP_W - 6) as f32,
+                rng.range(6, MAP_H - 6) as f32,
+            );
             if c.distance(self.bases[0]) < 8.0 || c.distance(self.bases[1]) < 8.0 {
                 continue;
             }
@@ -248,14 +318,20 @@ impl Game {
 
         // Extra contested gold/stone in the middle.
         for _ in 0..2 {
-            let c = vec2(rng.range(20, MAP_W - 20) as f32, rng.range(20, MAP_H - 20) as f32);
+            let c = vec2(
+                rng.range(20, MAP_W - 20) as f32,
+                rng.range(20, MAP_H - 20) as f32,
+            );
             for _ in 0..3 {
                 let p = c + rng.in_circle(1.2);
                 self.place_resource_mirrored(Kind::GoldMine, p);
             }
         }
         for _ in 0..2 {
-            let c = vec2(rng.range(20, MAP_W - 20) as f32, rng.range(20, MAP_H - 20) as f32);
+            let c = vec2(
+                rng.range(20, MAP_W - 20) as f32,
+                rng.range(20, MAP_H - 20) as f32,
+            );
             for _ in 0..2 {
                 let p = c + rng.in_circle(1.2);
                 self.place_resource_mirrored(Kind::StoneMine, p);
@@ -319,9 +395,8 @@ impl Game {
             let p = a.lerp(b, i as f32 / 128.0);
             let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
             self.map.set(x, y, Terrain::Grass);
-            self.entities.retain(|e| {
-                !(e.kind.is_resource() && e.pos.floor() == vec2(x as f32, y as f32))
-            });
+            self.entities
+                .retain(|e| !(e.kind.is_resource() && e.pos.floor() == vec2(x as f32, y as f32)));
         }
         self.rebuild_blocked();
     }
@@ -419,7 +494,10 @@ impl Game {
         complete: bool,
     ) -> u32 {
         let (w, h) = stats(kind).foot;
-        let pos = vec2(tile.0 as f32 + w as f32 / 2.0, tile.1 as f32 + h as f32 / 2.0);
+        let pos = vec2(
+            tile.0 as f32 + w as f32 / 2.0,
+            tile.1 as f32 + h as f32 / 2.0,
+        );
         let id = self.next_id;
         self.next_id += 1;
         let mut e = Entity::new(id, kind, Some(owner), pos);
@@ -467,7 +545,9 @@ impl Game {
     pub fn buildings_of(&self, owner: u32, kind: Kind) -> Vec<u32> {
         self.entities
             .iter()
-            .filter(|e| !e.dead && e.owner == Some(owner) && e.kind == kind && e.build_progress >= 1.0)
+            .filter(|e| {
+                !e.dead && e.owner == Some(owner) && e.kind == kind && e.build_progress >= 1.0
+            })
             .map(|e| e.id)
             .collect()
     }
@@ -565,7 +645,12 @@ impl Game {
 
         self.update_production(dt);
 
-        let ids: Vec<u32> = self.entities.iter().filter(|e| !e.dead).map(|e| e.id).collect();
+        let ids: Vec<u32> = self
+            .entities
+            .iter()
+            .filter(|e| !e.dead)
+            .map(|e| e.id)
+            .collect();
         for id in ids {
             self.update_entity(id, dt);
         }
@@ -578,11 +663,14 @@ impl Game {
         ai.update(self, dt);
         self.ai = ai;
 
+        let before_count = self.entities.len();
         self.entities.retain(|e| !e.dead);
-        if self.blocked_dirty {
+        if self.blocked_dirty || self.entities.len() != before_count {
+            self.blocked_dirty = true;
             self.rebuild_blocked();
         }
-        self.selected.retain(|id| self.entities.iter().any(|e| e.id == *id));
+        self.selected
+            .retain(|id| self.entities.iter().any(|e| e.id == *id));
 
         for n in &mut self.notices {
             n.ttl -= dt;
@@ -698,9 +786,7 @@ impl Game {
             }
         }
         let moved = self.entities[i].pos.distance(start);
-        if self.entities[i].path_i < self.entities[i].path.len()
-            && moved < speed * dt * 0.15
-        {
+        if self.entities[i].path_i < self.entities[i].path.len() && moved < speed * dt * 0.15 {
             self.entities[i].stuck_timer += dt;
         } else {
             self.entities[i].stuck_timer = 0.0;
@@ -756,7 +842,9 @@ impl Game {
     }
 
     fn path_unit_to_entity(&mut self, i: usize, tid: u32) -> bool {
-        let Some(t) = self.entity(tid) else { return false };
+        let Some(t) = self.entity(tid) else {
+            return false;
+        };
         let actor = self.entities[i].pos;
         if t.dist_to(actor) <= 1.5 {
             self.entities[i].path.clear();
@@ -871,8 +959,8 @@ impl Game {
                 }
             }
         } else {
-            let need_repath = self.path_done(i)
-                || tpos.distance_squared(self.entities[i].last_goal) > 1.0;
+            let need_repath =
+                self.path_done(i) || tpos.distance_squared(self.entities[i].last_goal) > 1.0;
             if need_repath {
                 self.entities[i].last_goal = tpos;
                 self.path_unit_to_entity(i, tid);
@@ -1035,7 +1123,6 @@ impl Game {
         }
     }
 
-
     fn retarget_gather(&mut self, i: usize) {
         self.retarget_gather_excluding(i, None);
     }
@@ -1150,8 +1237,7 @@ impl Game {
                 }
             }
             let inc = dt / btime.max(1.0);
-            self.entities[fi].build_progress =
-                (self.entities[fi].build_progress + inc).min(1.0);
+            self.entities[fi].build_progress = (self.entities[fi].build_progress + inc).min(1.0);
             self.entities[fi].hp =
                 self.entities[fi].max_hp * (0.1 + 0.9 * self.entities[fi].build_progress);
             if self.entities[fi].build_progress >= 1.0 {
@@ -1240,9 +1326,7 @@ impl Game {
 
     pub fn train(&mut self, bid: u32, kind: Kind) -> bool {
         let (owner, bkind, qlen) = match self.entity(bid) {
-            Some(b) if b.is_complete_building() => {
-                (b.owner.unwrap_or(0), b.kind, b.queue.len())
-            }
+            Some(b) if b.is_complete_building() => (b.owner.unwrap_or(0), b.kind, b.queue.len()),
             _ => return false,
         };
         let allowed = match bkind {
@@ -1287,7 +1371,9 @@ impl Game {
     }
 
     pub fn advance_age(&mut self, tc: u32) -> bool {
-        let Some(t) = self.entity(tc) else { return false };
+        let Some(t) = self.entity(tc) else {
+            return false;
+        };
         if t.kind != Kind::TownCenter || !t.is_complete_building() {
             return false;
         }
@@ -1325,7 +1411,9 @@ impl Game {
         let mut k = 0usize;
         let mut applied = false;
         for id in ids {
-            let Some(i) = self.index_of(*id) else { continue };
+            let Some(i) = self.index_of(*id) else {
+                continue;
+            };
             if self.entities[i].owner != Some(owner) || !self.entities[i].kind.is_unit() {
                 continue;
             }
@@ -1402,11 +1490,7 @@ impl Game {
                 n += 1;
             }
         }
-        if n == 0 {
-            None
-        } else {
-            Some(sum / n as f32)
-        }
+        if n == 0 { None } else { Some(sum / n as f32) }
     }
 
     pub fn select_all_town_centers(&mut self) {
@@ -1591,7 +1675,9 @@ impl Game {
             .map(|e| e.id)
             .collect();
         for uid in trapped {
-            let Some(i) = self.index_of(uid) else { continue };
+            let Some(i) = self.index_of(uid) else {
+                continue;
+            };
             let p = self.entities[i].pos;
             if let Some(goal) =
                 self.map
@@ -1748,11 +1834,18 @@ impl Game {
             return;
         }
         let player_tc = self.count_kind(self.player, Kind::TownCenter);
-        let enemy_tc = self.count_kind(1, Kind::TownCenter);
         if player_tc == 0 {
             self.outcome = Some(Outcome::Defeat);
             self.play_sfx(SfxEvent::Defeat);
-        } else if enemy_tc == 0 {
+            return;
+        }
+        let enemy_tc = self.count_kind(1, Kind::TownCenter);
+        let won = match self.objective {
+            Objective::Conquest => enemy_tc == 0,
+            Objective::Survive(t) => self.time >= t,
+            Objective::Gather(res, n) => self.players[self.player as usize].amount(res) >= n,
+        };
+        if won {
             self.outcome = Some(Outcome::Victory);
             self.play_sfx(SfxEvent::Victory);
         }
@@ -1790,8 +1883,8 @@ impl Game {
                 1.0,
             ),
             Terrain::Water => {
-                let shimmer = ((time * 1.5 + x as f32 * 0.7 + y as f32 * 0.4).sin() * 0.02)
-                    .max(0.0);
+                let shimmer =
+                    ((time * 1.5 + x as f32 * 0.7 + y as f32 * 0.4).sin() * 0.02).max(0.0);
                 Color::new(0.16 + shimmer, 0.33 + shimmer, 0.48 + shimmer, 1.0)
             }
         }
@@ -1799,6 +1892,24 @@ impl Game {
 
     pub fn clock(&self) -> String {
         format_time(self.time)
+    }
+
+    pub fn objective_text(&self) -> String {
+        match self.objective {
+            Objective::Conquest => "Destroy the enemy Town Center".to_string(),
+            Objective::Survive(t) => format!(
+                "Survive for {}  ({} left)",
+                format_time(t),
+                format_time((t - self.time).max(0.0))
+            ),
+            Objective::Gather(res, n) => format!(
+                "Stockpile {} {}  ({}/{})",
+                n,
+                res.name(),
+                self.players[self.player as usize].amount(res),
+                n
+            ),
+        }
     }
 
     // -----------------------------------------------------------------
@@ -1918,7 +2029,10 @@ mod tests {
             .min_by(|a, b| {
                 a.pos
                     .distance(g.entity(v).map(|e| e.pos).unwrap_or(Vec2::ZERO))
-                    .partial_cmp(&b.pos.distance(g.entity(v).map(|e| e.pos).unwrap_or(Vec2::ZERO)))
+                    .partial_cmp(
+                        &b.pos
+                            .distance(g.entity(v).map(|e| e.pos).unwrap_or(Vec2::ZERO)),
+                    )
                     .unwrap()
             })
             .map(|e| e.id)
@@ -1984,7 +2098,11 @@ mod tests {
         let v = g.units_of(0, Kind::Villager)[0];
         g.issue_command(&[v], Command::Build(fid), 0);
         step(&mut g, 20.0);
-        assert!(g.entity(fid).map(|e| e.build_progress >= 1.0).unwrap_or(false));
+        assert!(
+            g.entity(fid)
+                .map(|e| e.build_progress >= 1.0)
+                .unwrap_or(false)
+        );
         assert!(g.pop_cap(0) > cap_before);
     }
 
@@ -2056,11 +2174,6 @@ mod tests {
             assert!(e.pos.x >= -1.0 && e.pos.x <= MAP_W as f32 + 1.0);
             assert!(e.pos.y >= -1.0 && e.pos.y <= MAP_H as f32 + 1.0);
         }
-        let ai_army = g
-            .entities
-            .iter()
-            .filter(|e| e.owner == Some(1) && e.kind.is_military())
-            .count();
         let ai_vills = g.units_of(1, Kind::Villager).len();
         assert!(ai_vills >= 3, "AI lost its whole economy");
         let ai_army = g
@@ -2103,7 +2216,7 @@ mod tests {
 
     #[test]
     fn save_and_load_roundtrip_continues_identically() {
-        let mut g = Game::new(44);
+        let mut g = Game::new_level(3);
         step(&mut g, 25.0);
         let path = std::env::temp_dir().join(format!("aoe_roundtrip_{}.json", std::process::id()));
         let path = path.to_str().unwrap();
@@ -2117,6 +2230,8 @@ mod tests {
         assert_eq!(g.players[0].resources, loaded.players[0].resources);
         assert_eq!(g.players[1].resources, loaded.players[1].resources);
         assert_eq!(g.selected, loaded.selected);
+        assert_eq!(g.level_id, loaded.level_id);
+        assert_eq!(g.objective, loaded.objective);
 
         // The RNG and AI state are part of the save, so both worlds must
         // evolve identically after loading.
@@ -2134,5 +2249,62 @@ mod tests {
     #[test]
     fn loading_a_missing_file_errors() {
         assert!(Game::load_from_file("definitely_not_a_save.json").is_err());
+    }
+
+    #[test]
+    fn every_level_starts_playable() {
+        for i in 0..LEVELS.len() {
+            let g = Game::new_level(i);
+            assert_eq!(g.level_id, Some(i));
+            assert!(
+                g.count_kind(0, Kind::TownCenter) >= 1,
+                "level {i}: no player TC"
+            );
+            assert!(
+                g.count_kind(1, Kind::TownCenter) >= 1,
+                "level {i}: no enemy TC"
+            );
+            assert!(
+                !g.units_of(0, Kind::Villager).is_empty(),
+                "level {i}: no villagers"
+            );
+            let s = g.nearest_walkable_tile(g.bases[0]).unwrap();
+            let e = g.nearest_walkable_tile(g.bases[1]).unwrap();
+            assert!(
+                g.map.find_path(&g.blocked, s, e).is_some(),
+                "level {i}: bases unreachable"
+            );
+        }
+    }
+
+    #[test]
+    fn survive_objective_wins_at_time_limit() {
+        let mut g = Game::new_level(1);
+        let Objective::Survive(t) = g.objective else {
+            panic!("level 1 should be a survival level")
+        };
+        g.time = t + 0.1;
+        g.update(1.0 / 30.0);
+        assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn gather_objective_wins_when_stockpiled() {
+        let mut g = Game::new_level(2);
+        let Objective::Gather(res, n) = g.objective else {
+            panic!("level 2 should be a gather level")
+        };
+        g.players[0].resources[res.idx()] = n;
+        g.update(1.0 / 30.0);
+        assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn survival_level_loses_when_town_center_falls() {
+        let mut g = Game::new_level(1);
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        g.entity_mut(tc).unwrap().dead = true;
+        g.update(1.0 / 30.0);
+        assert_eq!(g.outcome, Some(Outcome::Defeat));
     }
 }

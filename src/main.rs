@@ -3,6 +3,7 @@
 mod ai;
 mod entity;
 mod game;
+mod levels;
 mod map;
 mod player;
 mod render;
@@ -13,10 +14,18 @@ mod util;
 use macroquad::prelude::*;
 
 use entity::Kind;
-use game::{Command, Game, SAVE_FILE};
+use game::{Command, Game, Outcome, SAVE_FILE};
+use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
 use sfx::{Sfx, SfxEvent};
-use ui::UiAction;
+use ui::{LevelChoice, MenuChoice, OutcomeChoice, UiAction};
 use util::{Camera, MAP_H, MAP_W};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Menu,
+    Levels,
+    Playing,
+}
 
 fn window_conf() -> Conf {
     Conf {
@@ -47,7 +56,17 @@ async fn main() {
     let mut sfx = Sfx::new().await;
     let mut cam = Camera::new();
     cam.center = game.bases[0];
-    let mut playing = smoke || screenshot.is_some();
+    let screen_env = std::env::var("AOE_SCREEN").ok();
+    let mut screen = if smoke || screenshot.is_some() {
+        match screen_env.as_deref() {
+            Some("menu") => Screen::Menu,
+            Some("levels") => Screen::Levels,
+            _ => Screen::Playing,
+        }
+    } else {
+        Screen::Menu
+    };
+    let mut progress = CampaignProgress::load(PROGRESS_FILE);
     let mut help = false;
     let mut drag_start: Option<Vec2> = None;
     let mut attack_move = false;
@@ -58,10 +77,39 @@ async fn main() {
         let mouse: Vec2 = mouse_position().into();
         cam.viewport = vec2(screen_width(), screen_height());
 
-        if !playing {
-            if ui::draw_menu() {
-                sfx.play(SfxEvent::Click);
-                playing = true;
+        if screen == Screen::Menu {
+            match ui::draw_menu() {
+                MenuChoice::Campaign => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Levels;
+                }
+                MenuChoice::Skirmish => {
+                    sfx.play(SfxEvent::Click);
+                    game = Game::new(random_seed());
+                    cam = Camera::new();
+                    cam.center = game.bases[0];
+                    drag_start = None;
+                    attack_move = false;
+                    screen = Screen::Playing;
+                }
+                MenuChoice::None => {}
+            }
+        } else if screen == Screen::Levels {
+            match ui::draw_level_select(&progress) {
+                LevelChoice::Start(i) => {
+                    sfx.play(SfxEvent::Click);
+                    game = Game::new_level(i);
+                    cam = Camera::new();
+                    cam.center = game.bases[0];
+                    drag_start = None;
+                    attack_move = false;
+                    screen = Screen::Playing;
+                }
+                LevelChoice::Back => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Menu;
+                }
+                LevelChoice::None => {}
             }
         } else {
             if is_key_pressed(KeyCode::M) {
@@ -126,7 +174,13 @@ async fn main() {
             }
             if attack_move {
                 draw_circle(mouse.x, mouse.y, 6.0, Color::new(0.9, 0.25, 0.2, 0.75));
-                draw_text("Attack-move", mouse.x + 12.0, mouse.y - 8.0, 16.0, Color::new(0.95, 0.85, 0.7, 1.0));
+                draw_text(
+                    "Attack-move",
+                    mouse.x + 12.0,
+                    mouse.y - 8.0,
+                    16.0,
+                    Color::new(0.95, 0.85, 0.7, 1.0),
+                );
             }
 
             if help {
@@ -144,13 +198,50 @@ async fn main() {
                 if game.paused {
                     ui::draw_paused();
                 }
-                if game.outcome.is_some() && ui::draw_outcome(&game) {
-                    sfx.play(SfxEvent::Click);
-                    game = Game::new(random_seed());
-                    cam = Camera::new();
-                    cam.center = game.bases[0];
-                    drag_start = None;
-                    attack_move = false;
+                if game.outcome.is_some() {
+                    if game.outcome == Some(Outcome::Victory) {
+                        if let Some(idx) = game.level_id {
+                            if !progress.is_completed(idx) {
+                                progress.complete(idx);
+                                let _ = progress.save(PROGRESS_FILE);
+                            }
+                        }
+                    }
+                    let can_next = game.level_id.map(|i| i + 1 < LEVELS.len()).unwrap_or(false);
+                    match ui::draw_outcome(&game, can_next) {
+                        OutcomeChoice::Replay => {
+                            sfx.play(SfxEvent::Click);
+                            game = match game.level_id {
+                                Some(i) => Game::new_level(i),
+                                None => Game::new(random_seed()),
+                            };
+                            cam = Camera::new();
+                            cam.center = game.bases[0];
+                            drag_start = None;
+                            attack_move = false;
+                        }
+                        OutcomeChoice::Next => {
+                            sfx.play(SfxEvent::Click);
+                            if let Some(i) = game.level_id {
+                                if i + 1 < LEVELS.len() {
+                                    game = Game::new_level(i + 1);
+                                    cam = Camera::new();
+                                    cam.center = game.bases[0];
+                                    drag_start = None;
+                                    attack_move = false;
+                                }
+                            }
+                        }
+                        OutcomeChoice::Menu => {
+                            sfx.play(SfxEvent::Click);
+                            screen = if game.level_id.is_some() {
+                                Screen::Levels
+                            } else {
+                                Screen::Menu
+                            };
+                        }
+                        OutcomeChoice::None => {}
+                    }
                 }
             }
 

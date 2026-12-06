@@ -67,10 +67,7 @@ impl GameMap {
 
     /// Water blocks movement regardless of entities.
     pub fn base_blocked(&self) -> Vec<bool> {
-        self.terrain
-            .iter()
-            .map(|t| *t == Terrain::Water)
-            .collect()
+        self.terrain.iter().map(|t| *t == Terrain::Water).collect()
     }
 
     pub fn walkable(&self, blocked: &[bool], x: i32, y: i32) -> bool {
@@ -141,7 +138,8 @@ impl GameMap {
                 }
                 if dx != 0 && dy != 0 {
                     // Don't squeeze diagonally between two blocked tiles.
-                    if !self.walkable(blocked, cx + dx, cy) || !self.walkable(blocked, cx, cy + dy) {
+                    if !self.walkable(blocked, cx + dx, cy) || !self.walkable(blocked, cx, cy + dy)
+                    {
                         continue;
                     }
                 }
@@ -216,7 +214,10 @@ impl GameMap {
                 y += sy;
                 stepped_y = true;
             }
-            if stepped_x && stepped_y && (!self.walkable(blocked, x, y - sy) || !self.walkable(blocked, x - sx, y)) {
+            if stepped_x
+                && stepped_y
+                && (!self.walkable(blocked, x, y - sy) || !self.walkable(blocked, x - sx, y))
+            {
                 return false;
             }
         }
@@ -289,7 +290,10 @@ mod tests {
         assert!(last.x > 32.0);
         for w in &p {
             let (x, y) = (w.x.floor() as i32, w.y.floor() as i32);
-            assert!(!(x == 32 && (20..=40).contains(&y)), "path crossed the wall");
+            assert!(
+                !(x == 32 && (20..=40).contains(&y)),
+                "path crossed the wall"
+            );
         }
     }
 

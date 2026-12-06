@@ -14,6 +14,9 @@ pub struct AiState {
     attack_timer: f32,
     age_timer: f32,
     rng: Rng,
+    villager_cap: u32,
+    army_threshold: u32,
+    attack_interval: f32,
 }
 
 impl Default for AiState {
@@ -30,7 +33,17 @@ impl AiState {
             attack_timer: 40.0,
             age_timer: 30.0,
             rng: Rng::new(seed.wrapping_add(0x51ED_2701)),
+            villager_cap: 14,
+            army_threshold: 6,
+            attack_interval: 35.0,
         }
+    }
+
+    pub fn set_difficulty(&mut self, villager_cap: u32, army_threshold: u32, attack_interval: f32) {
+        self.villager_cap = villager_cap;
+        self.army_threshold = army_threshold;
+        self.attack_interval = attack_interval;
+        self.attack_timer = self.attack_timer.min(attack_interval * 0.6);
     }
 
     pub fn update(&mut self, g: &mut Game, dt: f32) {
@@ -86,11 +99,7 @@ impl AiState {
         let pop = g.population(owner);
         let cap = g.pop_cap(owner);
         let houses = g.buildings_of(owner, Kind::House).len();
-        if cap - pop <= 2
-            && wood >= 30
-            && !g.has_foundation(owner, Kind::House)
-            && houses < 16
-        {
+        if cap - pop <= 2 && wood >= 30 && !g.has_foundation(owner, Kind::House) && houses < 16 {
             self.build(g, Kind::House);
         }
 
@@ -103,7 +112,7 @@ impl AiState {
         }
 
         // --- Villagers.
-        if villagers.len() < 14 {
+        if villagers.len() < self.villager_cap as usize {
             if let Some(tc) = tcs.first().copied() {
                 g.train(tc, Kind::Villager);
             }
@@ -140,12 +149,12 @@ impl AiState {
             })
             .map(|e| e.id)
             .collect();
-        let threshold = 6 + self.wave * 3;
+        let threshold = self.army_threshold + self.wave * 3;
         if army.len() as u32 >= threshold && self.attack_timer <= 0.0 {
             if let Some(target) = g.player_tc_pos() {
                 g.issue_command(&army, Command::AttackMove(target), owner);
                 self.wave += 1;
-                self.attack_timer = 35.0;
+                self.attack_timer = self.attack_interval;
             }
         }
     }
@@ -179,8 +188,8 @@ impl AiState {
         } else {
             Res::Wood
         };
-        let target = nearest_resource(g, pos, Some(want))
-            .or_else(|| nearest_resource(g, pos, None));
+        let target =
+            nearest_resource(g, pos, Some(want)).or_else(|| nearest_resource(g, pos, None));
         if let Some(tid) = target {
             g.issue_command(&[vid], Command::Gather(tid), 1);
         }
@@ -198,9 +207,7 @@ impl AiState {
                     .into_iter()
                     .filter(|v| {
                         g.entity(*v)
-                            .map(|e| {
-                                matches!(e.task.kind, TaskKind::Idle | TaskKind::Gather)
-                            })
+                            .map(|e| matches!(e.task.kind, TaskKind::Idle | TaskKind::Gather))
                             .unwrap_or(false)
                     })
                     .take(2)

@@ -12,8 +12,9 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units.
 - Combat with melee and projectile attacks, armor, Town Center arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses and a barracks, trains villagers and soldiers, advances ages and sends attack waves.
-- Full HUD: resource bar, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens.
-- Save and load the complete game state (F5 / F9) to `savegame.json`.
+- **Campaign with six missions** (conquest, survival and economy objectives), progressive unlocking and a level-select screen, plus a random-map skirmish mode.
+- Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens.
+- Save and load the complete game state (F5 / F9) to `savegame.json`; campaign progress is kept in `campaign.json`.
 - Procedurally synthesised sound effects (selection, commands, chopping, building, combat, training, age-ups, victory/defeat) with a mute toggle – no audio files needed.
 - Deterministic world generation from a seed (so tests are reproducible).
 
@@ -54,7 +55,8 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | F9 / Cmd+O | Load game |
 | F1 | Controls overlay |
 | Esc | Cancel placement / clear selection |
-| R | Restart after victory/defeat |
+| R | Replay after victory/defeat |
+| N | Next level after a campaign victory |
 
 ## How to play
 
@@ -63,7 +65,22 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 3. Train villagers continuously and keep them gathering.
 4. Train Militia and Archers, then right-click the enemy base to attack.
 5. Advance ages at the Town Center to make your new units stronger.
-6. **Destroy the enemy Town Center to win** – and protect yours.
+6. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own.
+
+## Campaign
+
+Choose **CAMPAIGN** on the title screen. Winning a mission unlocks the next one; progress is saved to `campaign.json`.
+
+| # | Mission | Objective |
+|---|---|---|
+| 1 | First Steps | Destroy the red Town Center |
+| 2 | The Long Winter | Survive 5 minutes |
+| 3 | Gold Rush | Stockpile 500 gold |
+| 4 | River Crossing | Destroy the fortified enemy Town Center |
+| 5 | Imperial Ambition | Crush the red capital |
+| 6 | Last Stand | Survive 7 minutes with two Town Centers |
+
+**SKIRMISH** starts a random-map match with the standard rules instead.
 
 ## Architecture
 
@@ -73,6 +90,7 @@ src/
   game.rs    simulation: map generation, economy, combat, production, selection, fog
   map.rs     terrain grid and A* pathfinding (with string pulling)
   entity.rs  unit/building/resource definitions and stats
+  levels.rs  campaign level definitions and persisted progress
   player.rs  resources and age progression
   ai.rs      computer opponent
   render.rs  procedural isometric renderer
@@ -88,7 +106,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-18 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation and a 5-minute soak simulation.
+30 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, and a 5-minute soak simulation.
 
 ## Prior art
 

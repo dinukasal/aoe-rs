@@ -154,15 +154,7 @@ fn empty(seconds: f32) -> Vec<f32> {
 }
 
 /// Mixes one note into the buffer. `f0..f1` is a linear pitch sweep.
-fn tone(
-    buf: &mut [f32],
-    start: f32,
-    dur: f32,
-    f0: f32,
-    f1: f32,
-    amp: f32,
-    wave: Wave,
-) {
+fn tone(buf: &mut [f32], start: f32, dur: f32, f0: f32, f1: f32, amp: f32, wave: Wave) {
     let i0 = (start * RATE as f32) as usize;
     let n = ((dur * RATE as f32) as usize).max(1);
     let mut phase = 0.0f32;
