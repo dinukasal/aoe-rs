@@ -14,16 +14,17 @@ mod util;
 use macroquad::prelude::*;
 
 use entity::Kind;
-use game::{Command, Game, Outcome, SAVE_FILE};
+use game::{Command, Game, Outcome, SaveEntry};
 use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
 use sfx::{Sfx, SfxEvent};
-use ui::{LevelChoice, MenuChoice, OutcomeChoice, UiAction};
+use ui::{LevelChoice, MenuChoice, OutcomeChoice, SavesChoice, UiAction};
 use util::{Camera, MAP_H, MAP_W};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Menu,
     Levels,
+    Saves,
     Playing,
 }
 
@@ -56,20 +57,26 @@ async fn main() {
     let mut sfx = Sfx::new().await;
     let mut cam = Camera::new();
     cam.center = game.bases[0];
+    let mut saves: Vec<SaveEntry> = Vec::new();
     let screen_env = std::env::var("AOE_SCREEN").ok();
     let mut screen = if smoke || screenshot.is_some() {
         match screen_env.as_deref() {
             Some("menu") => Screen::Menu,
             Some("levels") => Screen::Levels,
+            Some("saves") => Screen::Saves,
             _ => Screen::Playing,
         }
     } else {
         Screen::Menu
     };
+    if screen == Screen::Saves {
+        saves = Game::list_saves();
+    }
     let mut progress = CampaignProgress::load(PROGRESS_FILE);
     let mut help = false;
     let mut drag_start: Option<Vec2> = None;
     let mut attack_move = false;
+    let mut last_mouse: Vec2 = mouse_position().into();
     let mut frames = 0u32;
 
     loop {
@@ -92,7 +99,41 @@ async fn main() {
                     attack_move = false;
                     screen = Screen::Playing;
                 }
+                MenuChoice::LoadGame => {
+                    sfx.play(SfxEvent::Click);
+                    saves = Game::list_saves();
+                    screen = Screen::Saves;
+                }
                 MenuChoice::None => {}
+            }
+        } else if screen == Screen::Saves {
+            match ui::draw_saves_menu(&saves) {
+                SavesChoice::Load(i) => {
+                    if let Some(entry) = saves.get(i) {
+                        match Game::load_from_file(&entry.path) {
+                            Ok(mut loaded) => {
+                                sfx.play(SfxEvent::Click);
+                                loaded.notify("Game loaded");
+                                cam = Camera::new();
+                                cam.center = loaded.selection_center().unwrap_or(loaded.bases[0]);
+                                cam.clamp();
+                                game = loaded;
+                                drag_start = None;
+                                attack_move = false;
+                                screen = Screen::Playing;
+                            }
+                            Err(e) => {
+                                game.notify(format!("Load failed: {e}"));
+                                saves = Game::list_saves();
+                            }
+                        }
+                    }
+                }
+                SavesChoice::Back => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Menu;
+                }
+                SavesChoice::None => {}
             }
         } else if screen == Screen::Levels {
             match ui::draw_level_select(&progress) {
@@ -121,7 +162,8 @@ async fn main() {
                 || is_key_down(KeyCode::LeftControl)
                 || is_key_down(KeyCode::RightControl);
             if is_key_pressed(KeyCode::F5) || (mod_key && is_key_pressed(KeyCode::S)) {
-                match game.save_to_file(SAVE_FILE) {
+                let path = Game::new_save_path();
+                match game.save_to_file(&path) {
                     Ok(()) => {
                         sfx.play(SfxEvent::Click);
                         game.notify("Game saved");
@@ -130,17 +172,20 @@ async fn main() {
                 }
             }
             if is_key_pressed(KeyCode::F9) || (mod_key && is_key_pressed(KeyCode::O)) {
-                match Game::load_from_file(SAVE_FILE) {
-                    Ok(mut loaded) => {
-                        sfx.play(SfxEvent::Click);
-                        loaded.notify("Game loaded");
-                        cam.center = loaded.selection_center().unwrap_or(loaded.bases[0]);
-                        cam.clamp();
-                        game = loaded;
-                        drag_start = None;
-                        attack_move = false;
-                    }
-                    Err(e) => game.notify(format!("Load failed: {e}")),
+                match Game::newest_save() {
+                    Some(path) => match Game::load_from_file(&path) {
+                        Ok(mut loaded) => {
+                            sfx.play(SfxEvent::Click);
+                            loaded.notify("Game loaded");
+                            cam.center = loaded.selection_center().unwrap_or(loaded.bases[0]);
+                            cam.clamp();
+                            game = loaded;
+                            drag_start = None;
+                            attack_move = false;
+                        }
+                        Err(e) => game.notify(format!("Load failed: {e}")),
+                    },
+                    None => game.notify("No saved games"),
                 }
             }
             if is_key_pressed(KeyCode::F1) {
@@ -152,6 +197,11 @@ async fn main() {
             if !help {
                 pan_camera(&mut cam, dt, mouse);
                 zoom_camera(&mut cam, mouse);
+                // Hold Space and drag to pan the map, hand-tool style.
+                if is_key_down(KeyCode::Space) && is_mouse_button_down(MouseButton::Left) {
+                    cam.center -= Camera::un_iso((mouse - last_mouse) / cam.zoom);
+                    drag_start = None;
+                }
                 cam.clamp();
                 game.mouse_world = cam.screen_to_world(mouse);
 
@@ -261,6 +311,7 @@ async fn main() {
         if smoke && frames > 30 {
             std::process::exit(0);
         }
+        last_mouse = mouse;
         next_frame().await;
     }
 }
@@ -331,6 +382,7 @@ fn handle_game_input(
 ) {
     let over_ui = ui::mouse_over_ui(mouse);
     let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+    let space_held = is_key_down(KeyCode::Space);
 
     if is_key_pressed(KeyCode::Escape) {
         if game.placement.is_some() {
@@ -384,12 +436,12 @@ fn handle_game_input(
         return;
     }
 
-    if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
+    if !space_held && is_mouse_button_pressed(MouseButton::Left) && !over_ui {
         *drag_start = Some(mouse);
     }
     if is_mouse_button_released(MouseButton::Left) {
         if let Some(start) = drag_start.take() {
-            if !over_ui {
+            if !over_ui && !space_held {
                 if start.distance(mouse) < 6.0 {
                     game.click_select(game.mouse_world, cam, mouse, shift);
                 } else {
@@ -466,12 +518,6 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
                 cam.center = e.pos;
                 cam.clamp();
             }
-        }
-    }
-    if is_key_pressed(KeyCode::Space) {
-        if let Some(c) = game.selection_center() {
-            cam.center = c;
-            cam.clamp();
         }
     }
 

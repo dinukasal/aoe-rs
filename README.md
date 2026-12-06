@@ -14,7 +14,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - Computer opponent that gathers, builds houses and a barracks, trains villagers and soldiers, advances ages and sends attack waves.
 - **Campaign with six missions** (conquest, survival and economy objectives), progressive unlocking and a level-select screen, plus a random-map skirmish mode.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens.
-- Save and load the complete game state (F5 / F9) to `savegame.json`; campaign progress is kept in `campaign.json`.
+- Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
 - Procedurally synthesised sound effects (selection, commands, chopping, building, combat, training, age-ups, victory/defeat) with a mute toggle – no audio files needed.
 - Deterministic world generation from a seed (so tests are reproducible).
 
@@ -48,7 +48,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Q / W / E / F | Contextual command-panel hotkeys |
 | A then click | Attack-move with soldiers |
 | X | Stop selected units |
-| Space | Centre on selection |
+| Space + drag | Pan the map |
 | P | Pause |
 | M | Mute/unmute sound |
 | F5 / Cmd+S | Save game (to `savegame.json`) |

@@ -13,7 +13,6 @@ use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time, hash2};
 
 pub const CARRY_CAP: u32 = 10;
 pub const MAX_POP: u32 = 100;
-pub const SAVE_FILE: &str = "savegame.json";
 const GATHER_TIME: f32 = 0.8;
 const AGE_TIME: f32 = 25.0;
 
@@ -1932,6 +1931,55 @@ impl Game {
         Ok(g)
     }
 
+    /// Path for a fresh save file, so saves accumulate instead of overwriting.
+    pub fn new_save_path() -> String {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("savegame-{secs}.json")
+    }
+
+    /// Newest save file on disk, if any.
+    pub fn newest_save() -> Option<String> {
+        save_files().first().map(|(path, _)| path.clone())
+    }
+
+    /// All saves on disk, newest first, ready to show in the load menu.
+    pub fn list_saves() -> Vec<SaveEntry> {
+        save_files()
+            .into_iter()
+            .map(|(path, modified)| {
+                let ago = match modified.elapsed() {
+                    Ok(d) => format_ago(d.as_secs()),
+                    Err(_) => "just now".to_string(),
+                };
+                let shown = path.strip_prefix("./").unwrap_or(&path);
+                match Game::load_from_file(&path) {
+                    Ok(g) => {
+                        let mission = match g.level_id {
+                            Some(i) => LEVELS
+                                .get(i)
+                                .map(|l| format!("Mission {}: {}", i + 1, l.name))
+                                .unwrap_or_else(|| "Campaign".to_string()),
+                            None => "Skirmish".to_string(),
+                        };
+                        SaveEntry {
+                            summary: format!("{mission}  •  {}", format_time(g.time)),
+                            detail: format!("saved {ago}  •  {shown}"),
+                            path,
+                        }
+                    }
+                    Err(_) => SaveEntry {
+                        summary: "Unreadable save".to_string(),
+                        detail: format!("saved {ago}  •  {shown}"),
+                        path,
+                    },
+                }
+            })
+            .collect()
+    }
+
     /// Cheap helper used by the minimap and AI.
     pub fn tile_visible(&self, x: i32, y: i32) -> bool {
         self.map.in_bounds(x, y) && self.visible[(y * MAP_W + x) as usize]
@@ -1945,6 +1993,47 @@ impl Game {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// One entry in the load-game menu.
+pub struct SaveEntry {
+    pub path: String,
+    /// e.g. "Mission 3: Gold Rush  •  04:12"
+    pub summary: String,
+    /// e.g. "saved 5 min ago  •  savegame-1234.json"
+    pub detail: String,
+}
+
+/// Save files in the working directory, newest first.
+fn save_files() -> Vec<(String, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    if let Ok(dir) = std::fs::read_dir(".") {
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("savegame") && name.ends_with(".json") {
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                out.push((entry.path().to_string_lossy().into_owned(), modified));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+fn format_ago(secs: u64) -> String {
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{} min ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{} h ago", secs / 3600)
+    } else {
+        format!("{} d ago", secs / 86_400)
+    }
+}
 
 fn mirror(p: Vec2) -> Vec2 {
     vec2(MAP_W as f32 - p.x, MAP_H as f32 - p.y)

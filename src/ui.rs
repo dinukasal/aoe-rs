@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::entity::*;
-use crate::game::{Game, Outcome};
+use crate::game::{Game, Outcome, SaveEntry};
 use crate::levels::{CampaignProgress, LEVELS};
 use crate::util::{
     Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment, player_color,
@@ -25,6 +25,7 @@ pub enum MenuChoice {
     None,
     Campaign,
     Skirmish,
+    LoadGame,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +33,13 @@ pub enum LevelChoice {
     None,
     Back,
     Start(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SavesChoice {
+    None,
+    Back,
+    Load(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -461,7 +469,7 @@ fn draw_bottom_panel(
             Color::new(0.76, 0.72, 0.62, 1.0),
         );
         draw_text(
-            "WASD / screen edge to pan  •  Wheel to zoom  •  H Town Center  •  E idle villager  •  P pause  •  F1 help",
+            "WASD / edge / space-drag pan  •  Wheel to zoom  •  H Town Center  •  E idle villager  •  P pause  •  F1 help",
             16.0,
             by + 46.0,
             15.0,
@@ -723,28 +731,32 @@ pub fn draw_menu() -> MenuChoice {
     let clicked = is_mouse_button_released(MouseButton::Left);
     let mut choice = MenuChoice::None;
 
-    let campaign = Rect::new(w / 2.0 - 130.0, h * 0.46, 260.0, 56.0);
-    let skirmish = Rect::new(w / 2.0 - 130.0, h * 0.46 + 74.0, 260.0, 56.0);
+    let campaign = Rect::new(w / 2.0 - 130.0, h * 0.42, 260.0, 56.0);
+    let skirmish = Rect::new(w / 2.0 - 130.0, h * 0.42 + 74.0, 260.0, 56.0);
+    let load = Rect::new(w / 2.0 - 130.0, h * 0.42 + 148.0, 260.0, 56.0);
     if big_button(campaign, "CAMPAIGN", mouse, clicked) {
         choice = MenuChoice::Campaign;
     }
     if big_button(skirmish, "SKIRMISH", mouse, clicked) {
         choice = MenuChoice::Skirmish;
     }
+    if big_button(load, "LOAD GAME", mouse, clicked) {
+        choice = MenuChoice::LoadGame;
+    }
     center_text(
         &format!(
-            "{} campaign levels  •  skirmish on a random map",
+            "{} campaign levels  •  skirmish on a random map  •  saved games",
             LEVELS.len()
         ),
         w / 2.0,
-        h * 0.46 + 158.0,
+        h * 0.42 + 232.0,
         16.0,
         Color::new(0.7, 0.67, 0.56, 1.0),
     );
 
     let lines = [
         "Left-click select  •  drag box-select  •  right-click move / gather / attack",
-        "WASD or screen edge pan  •  mouse wheel zoom  •  H Town Center  •  . idle villager",
+        "WASD / edge / space-drag pan  •  mouse wheel zoom  •  H Town Center  •  . idle villager",
         "P pause  •  M mute  •  F5 / F9 save & load  •  F1 controls",
     ];
     for (i, l) in lines.iter().enumerate() {
@@ -949,6 +961,91 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
     LevelChoice::None
 }
 
+pub fn draw_saves_menu(entries: &[SaveEntry]) -> SavesChoice {
+    let w = screen_width();
+    let h = screen_height();
+    menu_background(w, h);
+    center_text("SAVED GAMES", w / 2.0, h * 0.09, 46.0, gold());
+    center_text(
+        "Choose a save to load",
+        w / 2.0,
+        h * 0.09 + 28.0,
+        17.0,
+        parchment(),
+    );
+
+    let mouse: Vec2 = mouse_position().into();
+    let clicked = is_mouse_button_released(MouseButton::Left);
+
+    let panel_w = (w - 120.0).min(880.0);
+    let x0 = (w - panel_w) / 2.0;
+    let top = h * 0.20;
+    let row_h = 72.0;
+    let max_rows = (((h - top - 80.0) / row_h) as usize).max(1);
+
+    if entries.is_empty() {
+        center_text("No saved games yet", w / 2.0, h * 0.36, 26.0, parchment());
+        center_text(
+            "Press F5 (or Cmd+S) during a game to save one.",
+            w / 2.0,
+            h * 0.36 + 34.0,
+            16.0,
+            gray(),
+        );
+    }
+
+    for (i, e) in entries.iter().take(max_rows).enumerate() {
+        let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 10.0);
+        let hover = contains(r, mouse);
+        draw_rectangle(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if hover {
+                Color::new(0.24, 0.20, 0.11, 1.0)
+            } else {
+                Color::new(0.15, 0.13, 0.09, 0.97)
+            },
+        );
+        draw_rectangle_lines(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            1.5,
+            if hover {
+                gold()
+            } else {
+                Color::new(0.42, 0.35, 0.20, 1.0)
+            },
+        );
+        draw_text(&e.summary, r.x + 20.0, r.y + 26.0, 20.0, parchment());
+        draw_text(&e.detail, r.x + 20.0, r.y + 48.0, 14.0, gray());
+        let label = "LOAD >";
+        let lw = measure_text(label, None, 15, 1.0).width;
+        draw_text(
+            label,
+            r.x + r.w - 20.0 - lw,
+            r.y + r.h / 2.0 + 5.0,
+            15.0,
+            Color::new(0.6, 0.85, 0.5, 1.0),
+        );
+        if hover && clicked {
+            return SavesChoice::Load(i);
+        }
+    }
+
+    let back = Rect::new(x0, h - 52.0, 130.0, 34.0);
+    if small_text_button(back, "< BACK", mouse, clicked) {
+        return SavesChoice::Back;
+    }
+    if is_key_pressed(KeyCode::Escape) {
+        return SavesChoice::Back;
+    }
+    SavesChoice::None
+}
+
 pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
     let w = screen_width();
     let h = screen_height();
@@ -1048,13 +1145,13 @@ pub fn draw_help() {
         "Right click           move, gather, attack, build, set rally",
         "Shift + click         add to selection",
         "WASD / arrows / edge  pan camera",
+        "Space + drag          pan the map",
         "Mouse wheel           zoom",
         "H                     select all Town Centers",
         ".                     select an idle villager",
         "Q / W / E             command-panel hotkeys",
         "A then click          attack-move with soldiers",
         "X                     stop selected units",
-        "Space                 centre on selection",
         "P                     pause      M  mute      F1  this help",
         "F5 / F9               save / load game  (also Cmd/Ctrl+S / O)",
         "Esc                   cancel placement / clear selection",
