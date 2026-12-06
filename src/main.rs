@@ -13,6 +13,7 @@ mod util;
 
 use macroquad::prelude::*;
 
+use ai::Difficulty;
 use entity::{Kind, stats};
 use game::{Command, Game, Outcome, SaveEntry};
 use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
@@ -62,6 +63,7 @@ async fn main() {
     let mut cam = Camera::new();
     cam.center = game.bases[0];
     let mut saves: Vec<SaveEntry> = Vec::new();
+    let mut difficulty = Difficulty::Medium;
     let screen_env = std::env::var("AOE_SCREEN").ok();
     let mut screen = if smoke || screenshot.is_some() {
         match screen_env.as_deref() {
@@ -161,15 +163,20 @@ async fn main() {
                 LevelChoice::None => {}
             }
         } else if screen == Screen::Maps {
-            match ui::draw_map_select() {
+            match ui::draw_map_select(difficulty) {
                 MapChoice::Start(kind) => {
                     sfx.play(SfxEvent::Click);
                     game = Game::new_with_map(random_seed(), kind);
+                    game.set_ai_difficulty(difficulty);
                     cam = Camera::new();
                     cam.center = game.bases[0];
                     drag_start = None;
                     attack_move = false;
                     screen = Screen::Playing;
+                }
+                MapChoice::Difficulty(d) => {
+                    sfx.play(SfxEvent::Click);
+                    difficulty = d;
                 }
                 MapChoice::Back => {
                     sfx.play(SfxEvent::Click);

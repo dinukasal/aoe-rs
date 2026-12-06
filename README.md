@@ -12,7 +12,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - **Farms**: a renewable food source (60 wood) that villagers work, so you never run dry on a map without fish.
 - **Five soldier types**: Militia (all-round melee), Archer (ranged), Spearman (braces to deal double damage to cavalry), Knight (heavy fast cavalry) and Horse Archer (fast ranged cavalry).
 - **Naval warfare**: fish shoals (and rich tuna shoals) in the seas, fishing boats that net food and drop it at a Dock, and war galleys that loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
-- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish.
+- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish, plus **easy, medium and hard** computer opponents.
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
 - Combat with melee and projectile attacks, armor, Town Center and Watch Tower arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses, barracks and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
@@ -94,7 +94,7 @@ Choose **CAMPAIGN** on the title screen. Winning a mission unlocks the next one;
 | 5 | Imperial Ambition | Crush the red capital |
 | 6 | Last Stand | Survive 7 minutes with two Town Centers |
 
-**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands) and starts a match with the standard rules instead.
+**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands) and an opponent difficulty (easy, medium or hard), then starts a match with the standard rules instead.
 
 ## Architecture
 
@@ -120,7 +120,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-49 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling and a 5-minute soak simulation.
+50 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling and a 5-minute soak simulation.
 
 ## Prior art
 

@@ -7,6 +7,43 @@ use crate::entity::{Kind, Res, TaskKind};
 use crate::game::{Command, Game};
 use crate::util::Rng;
 
+/// How hard the computer opponent plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Difficulty {
+    Easy,
+    Medium,
+    Hard,
+}
+
+impl Difficulty {
+    pub const ALL: [Difficulty; 3] = [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Difficulty::Easy => "EASY",
+            Difficulty::Medium => "MEDIUM",
+            Difficulty::Hard => "HARD",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            Difficulty::Easy => "The computer grows slowly and attacks rarely.",
+            Difficulty::Medium => "A balanced opponent.",
+            Difficulty::Hard => "A fast economy and frequent attacks.",
+        }
+    }
+
+    /// (villager cap, army size before attacking, seconds between attack waves)
+    pub fn ai_settings(self) -> (u32, u32, f32) {
+        match self {
+            Difficulty::Easy => (8, 10, 60.0),
+            Difficulty::Medium => (14, 6, 35.0),
+            Difficulty::Hard => (20, 4, 20.0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AiState {
     think: f32,
@@ -44,6 +81,12 @@ impl AiState {
         self.army_threshold = army_threshold;
         self.attack_interval = attack_interval;
         self.attack_timer = self.attack_timer.min(attack_interval * 0.6);
+    }
+
+    /// Applies one of the skirmish difficulty presets.
+    pub fn apply_difficulty(&mut self, difficulty: Difficulty) {
+        let (villager_cap, army_threshold, attack_interval) = difficulty.ai_settings();
+        self.set_difficulty(villager_cap, army_threshold, attack_interval);
     }
 
     pub fn update(&mut self, g: &mut Game, dt: f32) {
@@ -293,4 +336,21 @@ fn nearest_resource(g: &Game, pos: Vec2, want: Option<Res>, owner: u32) -> Optio
         .map(|e| (e.id, e.pos.distance_squared(pos)))
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
         .map(|(id, _)| id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn difficulty_scales_the_ai() {
+        let mut ai = AiState::new(1);
+        ai.apply_difficulty(Difficulty::Easy);
+        let easy = (ai.villager_cap, ai.army_threshold, ai.attack_interval);
+        ai.apply_difficulty(Difficulty::Hard);
+        let hard = (ai.villager_cap, ai.army_threshold, ai.attack_interval);
+        assert!(hard.0 > easy.0, "hard should support a bigger economy");
+        assert!(hard.1 < easy.1, "hard should attack with a smaller army");
+        assert!(hard.2 < easy.2, "hard should attack more often");
+    }
 }

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use macroquad::prelude::*;
 
+use crate::ai::Difficulty;
 use crate::entity::*;
 use crate::game::{Game, MapKind, Outcome, SaveEntry};
 use crate::levels::{CampaignProgress, LEVELS};
@@ -45,6 +46,7 @@ pub enum LevelChoice {
 pub enum MapChoice {
     None,
     Back,
+    Difficulty(Difficulty),
     Start(MapKind),
 }
 
@@ -1139,12 +1141,19 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
     LevelChoice::None
 }
 
-pub fn draw_map_select() -> MapChoice {
+pub fn draw_map_select(selected_diff: Difficulty) -> MapChoice {
     let w = screen_width();
     let h = screen_height();
     menu_background(w, h);
     center_text("SKIRMISH", w / 2.0, h * 0.09, 46.0, gold());
     center_text("Choose a map", w / 2.0, h * 0.09 + 28.0, 17.0, parchment());
+    center_text(
+        selected_diff.desc(),
+        w / 2.0,
+        h * 0.09 + 52.0,
+        15.0,
+        gray(),
+    );
 
     let mouse: Vec2 = mouse_position().into();
     let clicked = is_mouse_button_released(MouseButton::Left);
@@ -1206,6 +1215,54 @@ pub fn draw_map_select() -> MapChoice {
     if small_text_button(back, "< BACK", mouse, clicked) {
         return MapChoice::Back;
     }
+
+    // Difficulty picker.
+    let dw = 108.0;
+    let dh = 34.0;
+    let dgap = 8.0;
+    let n = Difficulty::ALL.len() as f32;
+    let dx = (w - (dw * n + dgap * (n - 1.0))) / 2.0;
+    for (i, d) in Difficulty::ALL.iter().enumerate() {
+        let r = Rect::new(dx + i as f32 * (dw + dgap), h - 52.0, dw, dh);
+        let hover = contains(r, mouse);
+        let sel = *d == selected_diff;
+        draw_rectangle(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if sel {
+                Color::new(0.40, 0.32, 0.14, 1.0)
+            } else if hover {
+                Color::new(0.28, 0.23, 0.14, 1.0)
+            } else {
+                Color::new(0.18, 0.15, 0.10, 1.0)
+            },
+        );
+        draw_rectangle_lines(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            1.5,
+            if sel {
+                gold()
+            } else {
+                Color::new(0.45, 0.38, 0.22, 1.0)
+            },
+        );
+        center_text(
+            d.name(),
+            r.x + r.w / 2.0,
+            r.y + 22.0,
+            15.0,
+            if sel { gold() } else { parchment() },
+        );
+        if hover && clicked {
+            return MapChoice::Difficulty(*d);
+        }
+    }
+
     if is_key_pressed(KeyCode::Escape) {
         return MapChoice::Back;
     }

@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::ai::AiState;
+use crate::ai::{AiState, Difficulty};
 use crate::entity::*;
 use crate::levels::{LEVELS, Objective};
 use crate::map::{GameMap, Terrain};
@@ -206,6 +206,11 @@ impl Game {
         g.update_visibility();
         g.selected = g.units_of(0, Kind::Villager).into_iter().take(3).collect();
         g
+    }
+
+    /// Applies a skirmish difficulty preset to the computer opponent.
+    pub fn set_ai_difficulty(&mut self, difficulty: Difficulty) {
+        self.ai.apply_difficulty(difficulty);
     }
 
     /// Creates a campaign level. Extra starting forces are placed around the
