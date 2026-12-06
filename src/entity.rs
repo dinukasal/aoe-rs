@@ -1,12 +1,13 @@
 //! Entity kinds, stats and per-entity state.
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
 // Resources
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
 pub enum Res {
     Food,
     Wood,
@@ -44,7 +45,7 @@ impl Res {
 // Ages
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Age {
     Dark,
     Feudal,
@@ -85,7 +86,7 @@ impl Age {
 // Kinds
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
 pub enum Kind {
     Villager,
     Militia,
@@ -306,7 +307,7 @@ pub fn resource_amount(kind: Kind) -> u32 {
 // Tasks
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum TaskKind {
     Idle,
     Move,
@@ -317,7 +318,7 @@ pub enum TaskKind {
     AttackMove,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Task {
     pub kind: TaskKind,
     pub target: Option<u32>,
@@ -388,7 +389,7 @@ impl Default for Task {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct QueueItem {
     pub kind: Kind,
     pub remaining: f32,
@@ -399,7 +400,7 @@ pub struct QueueItem {
 // Entity
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entity {
     pub id: u32,
     pub kind: Kind,

@@ -1,16 +1,18 @@
 //! Core simulation: world generation, economy, combat, production and selection.
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::ai::AiState;
 use crate::entity::*;
 use crate::map::{GameMap, Terrain};
 use crate::player::Player;
 use crate::sfx::SfxEvent;
-use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time, hash2, player_color};
+use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time, hash2};
 
 pub const CARRY_CAP: u32 = 10;
 pub const MAX_POP: u32 = 100;
+pub const SAVE_FILE: &str = "savegame.json";
 const GATHER_TIME: f32 = 0.8;
 const AGE_TIME: f32 = 25.0;
 
@@ -28,7 +30,7 @@ pub enum Command {
     Stop,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Outcome {
     Victory,
     Defeat,
@@ -40,7 +42,7 @@ pub struct Notice {
     pub ttl: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Projectile {
     pub pos: Vec2,
     pub target: u32,
@@ -54,6 +56,7 @@ pub struct Projectile {
 // Game
 // ---------------------------------------------------------------------------
 
+#[derive(Serialize, Deserialize)]
 pub struct Game {
     pub map: GameMap,
     pub entities: Vec<Entity>,
@@ -62,18 +65,25 @@ pub struct Game {
     pub next_id: u32,
     pub time: f32,
 
+    #[serde(skip, default)]
     pub blocked: Vec<bool>,
+    #[serde(skip, default = "default_true")]
     blocked_dirty: bool,
 
+    #[serde(skip, default)]
     pub visible: Vec<bool>,
     pub explored: Vec<bool>,
+    #[serde(skip, default)]
     vis_timer: f32,
 
     pub projectiles: Vec<Projectile>,
+    #[serde(skip, default)]
     pub notices: Vec<Notice>,
     pub ai: AiState,
     pub outcome: Option<Outcome>,
+    #[serde(skip, default)]
     pub paused: bool,
+    #[serde(skip, default = "default_speed")]
     pub speed: f32,
 
     pub rng: Rng,
@@ -81,11 +91,14 @@ pub struct Game {
     pub bases: [Vec2; 2],
 
     // Input / view state owned here so rendering can read it.
+    #[serde(skip, default)]
     pub placement: Option<Kind>,
+    #[serde(skip, default = "vec2_zero")]
     pub mouse_world: Vec2,
 
     pub kills: u32,
     pub losses: u32,
+    #[serde(skip, default)]
     pub sound_events: Vec<SfxEvent>,
 }
 
@@ -94,10 +107,7 @@ impl Game {
         let mut g = Self {
             map: GameMap::new(),
             entities: Vec::new(),
-            players: vec![
-                Player::new(0, player_color(0), false),
-                Player::new(1, player_color(1), true),
-            ],
+            players: vec![Player::new(0, false), Player::new(1, true)],
             selected: Vec::new(),
             next_id: 1,
             time: 0.0,
@@ -1791,6 +1801,26 @@ impl Game {
         format_time(self.time)
     }
 
+    // -----------------------------------------------------------------
+    // Save & load
+    // -----------------------------------------------------------------
+
+    pub fn save_to_file(&self, path: &str) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
+        std::fs::write(path, json).map_err(|e| format!("write {path}: {e}"))
+    }
+
+    pub fn load_from_file(path: &str) -> Result<Game, String> {
+        let data = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        let mut g: Game = serde_json::from_str(&data).map_err(|e| format!("parse: {e}"))?;
+        g.paused = false;
+        g.blocked_dirty = true;
+        g.rebuild_blocked();
+        g.update_visibility();
+        g.sound_events.clear();
+        Ok(g)
+    }
+
     /// Cheap helper used by the minimap and AI.
     pub fn tile_visible(&self, x: i32, y: i32) -> bool {
         self.map.in_bounds(x, y) && self.visible[(y * MAP_W + x) as usize]
@@ -1807,6 +1837,18 @@ impl Game {
 
 fn mirror(p: Vec2) -> Vec2 {
     vec2(MAP_W as f32 - p.x, MAP_H as f32 - p.y)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_speed() -> f32 {
+    1.0
+}
+
+fn vec2_zero() -> Vec2 {
+    Vec2::ZERO
 }
 
 fn formation_offset(k: usize) -> Vec2 {
@@ -2057,5 +2099,40 @@ mod tests {
         g.entity_mut(etc).unwrap().dead = true;
         g.update(1.0 / 30.0);
         assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_continues_identically() {
+        let mut g = Game::new(44);
+        step(&mut g, 25.0);
+        let path = std::env::temp_dir().join(format!("aoe_roundtrip_{}.json", std::process::id()));
+        let path = path.to_str().unwrap();
+        g.save_to_file(path).unwrap();
+        let mut loaded = Game::load_from_file(path).unwrap();
+        let _ = std::fs::remove_file(path);
+
+        assert!((g.time - loaded.time).abs() < 1e-4);
+        assert_eq!(g.next_id, loaded.next_id);
+        assert_eq!(g.entities.len(), loaded.entities.len());
+        assert_eq!(g.players[0].resources, loaded.players[0].resources);
+        assert_eq!(g.players[1].resources, loaded.players[1].resources);
+        assert_eq!(g.selected, loaded.selected);
+
+        // The RNG and AI state are part of the save, so both worlds must
+        // evolve identically after loading.
+        step(&mut g, 15.0);
+        step(&mut loaded, 15.0);
+        assert!((g.time - loaded.time).abs() < 1e-4);
+        assert_eq!(g.entities.len(), loaded.entities.len());
+        assert_eq!(g.players[0].resources, loaded.players[0].resources);
+        assert_eq!(g.players[1].resources, loaded.players[1].resources);
+        let pa = g.entities.iter().find(|e| e.id == 1).map(|e| e.pos);
+        let pb = loaded.entities.iter().find(|e| e.id == 1).map(|e| e.pos);
+        assert_eq!(pa, pb);
+    }
+
+    #[test]
+    fn loading_a_missing_file_errors() {
+        assert!(Game::load_from_file("definitely_not_a_save.json").is_err());
     }
 }

@@ -4,16 +4,18 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::util::{MAP_H, MAP_W};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Terrain {
     Grass,
     Dirt,
     Water,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct GameMap {
     pub w: i32,
     pub h: i32,

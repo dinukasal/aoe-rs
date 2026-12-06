@@ -1,12 +1,13 @@
 //! A simple computer opponent: manages its economy, construction, army and attacks.
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::entity::{Kind, Res, TaskKind};
 use crate::game::{Command, Game};
 use crate::util::Rng;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AiState {
     think: f32,
     wave: u32,

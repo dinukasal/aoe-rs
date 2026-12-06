@@ -7,7 +7,7 @@ use crate::game::Game;
 use crate::map::Terrain;
 use crate::util::{
     Camera as IsoCamera, TILE_H, TILE_W, draw_diamond, draw_ellipse_fill, draw_ellipse_ring, gold,
-    hash2, visible_tile_bounds,
+    hash2, player_color, visible_tile_bounds,
 };
 
 pub fn draw_game(g: &Game, cam: &IsoCamera) {
@@ -128,7 +128,7 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     let s = cam.world_to_screen(e.pos);
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
-    let col = g.players[owner as usize].color;
+    let col = player_color(owner);
     let dark = shade(col, 0.45);
     let selected = g.selected.contains(&e.id);
     let walking = e.path_i < e.path.len();
@@ -390,7 +390,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let z = cam.zoom;
     let selected = g.selected.contains(&e.id);
     let owner = e.owner.unwrap_or(0);
-    let ocol = g.players[owner as usize].color;
+    let ocol = player_color(owner);
     let c = footprint_corners(cam, e);
     let (wall_h, roof_h) = match e.kind {
         Kind::House => (20.0, 16.0),
@@ -515,10 +515,10 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, center, z, selected, wall_h + roof_h + 14.0 * z);
 }
 
-fn draw_foundation(g: &Game, cam: &IsoCamera, e: &Entity) {
+fn draw_foundation(_g: &Game, cam: &IsoCamera, e: &Entity) {
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
-    let ocol = g.players[owner as usize].color;
+    let ocol = player_color(owner);
     let c = footprint_corners(cam, e);
     let prog = e.build_progress;
     fill_poly(&c, alpha(ocol, 0.28));
@@ -546,11 +546,7 @@ fn draw_projectiles(g: &Game, cam: &IsoCamera) {
     for p in &g.projectiles {
         let s = cam.world_to_screen(p.pos);
         let z = cam.zoom;
-        let col = g
-            .players
-            .get(p.owner as usize)
-            .map(|pl| pl.color)
-            .unwrap_or(gold());
+        let col = player_color(p.owner);
         let end = if let Some(t) = g.entity(p.target) {
             cam.world_to_screen(t.pos)
         } else {

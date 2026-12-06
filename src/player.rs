@@ -1,13 +1,12 @@
-//! Player state: resources, age progression and colour.
+//! Player state: resources and age progression.
 
-use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::entity::{Age, Res};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Player {
     pub id: u32,
-    pub color: Color,
     pub resources: [u32; 4],
     pub age: Age,
     pub age_target: Option<Age>,
@@ -17,10 +16,9 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(id: u32, color: Color, is_ai: bool) -> Self {
+    pub fn new(id: u32, is_ai: bool) -> Self {
         Self {
             id,
-            color,
             resources: [200, 200, 100, 100],
             age: Age::Dark,
             age_target: None,

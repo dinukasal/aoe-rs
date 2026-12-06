@@ -5,7 +5,7 @@ use macroquad::prelude::*;
 use crate::entity::*;
 use crate::game::{Game, Outcome};
 use crate::util::{
-    Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment,
+    Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment, player_color,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -441,7 +441,7 @@ fn draw_minimap(
         let px = r.x + e.pos.x / MAP_W as f32 * r.w;
         let py = r.y + e.pos.y / MAP_H as f32 * r.h;
         let (col, sz) = if let Some(o) = e.owner {
-            (g.players[o as usize].color, 2.2)
+            (player_color(o), 2.2)
         } else if e.kind.is_resource() {
             (e.kind.resource().map(|x| x.color()).unwrap_or(gray()), 1.0)
         } else {
@@ -597,6 +597,7 @@ pub fn draw_help() {
         "X                     stop selected units",
         "Space                 centre on selection",
         "P                     pause      M  mute      F1  this help",
+        "F5 / F9               save / load game  (also Cmd/Ctrl+S / O)",
         "Esc                   cancel placement / clear selection",
         "",
         "Villagers gather food from berries, wood from trees,",

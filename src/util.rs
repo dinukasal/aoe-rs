@@ -1,6 +1,7 @@
 //! Shared math, camera and drawing helpers.
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
 pub const MAP_W: i32 = 64;
 pub const MAP_H: i32 = 64;
@@ -13,7 +14,7 @@ pub const TILE_H: f32 = 32.0;
 // Deterministic RNG (xorshift64*) so maps and tests are reproducible.
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Rng(pub u64);
 
 impl Rng {

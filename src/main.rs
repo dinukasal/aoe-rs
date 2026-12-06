@@ -13,7 +13,7 @@ mod util;
 use macroquad::prelude::*;
 
 use entity::Kind;
-use game::{Command, Game};
+use game::{Command, Game, SAVE_FILE};
 use sfx::{Sfx, SfxEvent};
 use ui::UiAction;
 use util::{Camera, MAP_H, MAP_W};
@@ -67,6 +67,33 @@ async fn main() {
             if is_key_pressed(KeyCode::M) {
                 let muted = sfx.toggle_mute();
                 game.notify(if muted { "Sound muted" } else { "Sound on" });
+            }
+            let mod_key = is_key_down(KeyCode::LeftSuper)
+                || is_key_down(KeyCode::RightSuper)
+                || is_key_down(KeyCode::LeftControl)
+                || is_key_down(KeyCode::RightControl);
+            if is_key_pressed(KeyCode::F5) || (mod_key && is_key_pressed(KeyCode::S)) {
+                match game.save_to_file(SAVE_FILE) {
+                    Ok(()) => {
+                        sfx.play(SfxEvent::Click);
+                        game.notify("Game saved");
+                    }
+                    Err(e) => game.notify(format!("Save failed: {e}")),
+                }
+            }
+            if is_key_pressed(KeyCode::F9) || (mod_key && is_key_pressed(KeyCode::O)) {
+                match Game::load_from_file(SAVE_FILE) {
+                    Ok(mut loaded) => {
+                        sfx.play(SfxEvent::Click);
+                        loaded.notify("Game loaded");
+                        cam.center = loaded.selection_center().unwrap_or(loaded.bases[0]);
+                        cam.clamp();
+                        game = loaded;
+                        drag_start = None;
+                        attack_move = false;
+                    }
+                    Err(e) => game.notify(format!("Load failed: {e}")),
+                }
             }
             if is_key_pressed(KeyCode::F1) {
                 help = !help;
