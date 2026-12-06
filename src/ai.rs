@@ -107,6 +107,13 @@ impl AiState {
             self.build(g, Kind::House);
         }
 
+        // --- Farms keep the army fed once the berry bushes run dry.
+        let food = g.players[owner as usize].resources[Res::Food.idx()];
+        let farms = g.buildings_of(owner, Kind::Farm).len();
+        if food < 200 && wood >= 60 && farms < 4 && !g.has_foundation(owner, Kind::Farm) {
+            self.build(g, Kind::Farm);
+        }
+
         // --- Barracks.
         if g.buildings_of(owner, Kind::Barracks).is_empty()
             && !g.has_foundation(owner, Kind::Barracks)
@@ -240,8 +247,8 @@ impl AiState {
         } else {
             Res::Wood
         };
-        let target =
-            nearest_resource(g, pos, Some(want)).or_else(|| nearest_resource(g, pos, None));
+        let target = nearest_resource(g, pos, Some(want), 1)
+            .or_else(|| nearest_resource(g, pos, None, 1));
         if let Some(tid) = target {
             g.issue_command(&[vid], Command::Gather(tid), 1);
         }
@@ -270,15 +277,18 @@ impl AiState {
     }
 }
 
-fn nearest_resource(g: &Game, pos: Vec2, want: Option<Res>) -> Option<u32> {
+fn nearest_resource(g: &Game, pos: Vec2, want: Option<Res>, owner: u32) -> Option<u32> {
     g.entities
         .iter()
         .filter(|e| {
             !e.dead
-                && e.kind.is_resource()
                 && !e.kind.is_fish() // the AI has no navy
                 && e.amount > 0
-                && want.map_or(true, |r| e.kind.resource() == Some(r))
+                && ((e.kind.is_resource()
+                    && want.map_or(true, |r| e.kind.resource() == Some(r)))
+                    || (e.kind == Kind::Farm
+                        && e.owner == Some(owner)
+                        && want.map_or(true, |r| r == Res::Food)))
         })
         .map(|e| (e.id, e.pos.distance_squared(pos)))
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())

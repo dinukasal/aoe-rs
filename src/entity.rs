@@ -96,6 +96,7 @@ pub enum Kind {
     HorseArcher,
     TownCenter,
     House,
+    Farm,
     Barracks,
     WatchTower,
     Dock,
@@ -131,6 +132,7 @@ impl Kind {
             self,
             Kind::TownCenter
                 | Kind::House
+                | Kind::Farm
                 | Kind::Barracks
                 | Kind::WatchTower
                 | Kind::Dock
@@ -188,6 +190,7 @@ impl Kind {
             Kind::GoldMine => Some(Res::Gold),
             Kind::StoneMine => Some(Res::Stone),
             Kind::Fish | Kind::Tuna => Some(Res::Food),
+            Kind::Farm => Some(Res::Food),
             _ => None,
         }
     }
@@ -357,6 +360,15 @@ pub fn stats(kind: Kind) -> Stats {
             build_time: 10.0,
             ..Default::default()
         },
+        Kind::Farm => Stats {
+            name: "Farm",
+            hp: 350.0,
+            radius: 1.0,
+            foot: (2, 2),
+            cost: [0, 60, 0, 0],
+            build_time: 10.0,
+            ..Default::default()
+        },
         Kind::Barracks => Stats {
             name: "Barracks",
             hp: 1200.0,
@@ -480,6 +492,9 @@ pub fn resource_amount(kind: Kind) -> u32 {
         Kind::StoneMine => 150,
         Kind::Fish => 120,
         Kind::Tuna => 260,
+        // Farms are effectively unlimited: one field feeds a villager for a
+        // whole match, like reseeding in the classics.
+        Kind::Farm => 60_000,
         _ => 0,
     }
 }

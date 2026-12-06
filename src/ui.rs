@@ -464,6 +464,7 @@ fn draw_bottom_panel(
                 Kind::Villager => {
                     for (kind, hot) in [
                         (Kind::House, "Q"),
+                        (Kind::Farm, "F"),
                         (Kind::Barracks, "W"),
                         (Kind::TownCenter, "E"),
                         (Kind::WatchTower, "R"),

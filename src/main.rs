@@ -630,6 +630,7 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
         Some((tid, t)) if t.owner == Some(1) => Command::Attack(tid),
         Some((tid, t)) if t.kind.is_resource() => Command::Gather(tid),
+        Some((tid, t)) if t.kind == Kind::Farm && t.owner == Some(0) => Command::Gather(tid),
         Some((tid, t)) if t.owner == Some(0) && t.is_foundation() => Command::Build(tid),
         _ => Command::Move(game.mouse_world),
     };
@@ -694,6 +695,9 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             }
             if is_key_pressed(KeyCode::T) {
                 game.placement = Some(Kind::Dock);
+            }
+            if is_key_pressed(KeyCode::F) {
+                game.placement = Some(Kind::Farm);
             }
             if is_key_pressed(KeyCode::G) {
                 game.placement = Some(Kind::Wall);

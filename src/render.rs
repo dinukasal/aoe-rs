@@ -833,6 +833,57 @@ fn footprint_corners(cam: &IsoCamera, e: &Entity) -> [Vec2; 4] {
     ]
 }
 
+fn draw_farm(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let z = cam.zoom;
+    let c = footprint_corners(cam, e);
+    let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
+    let selected = g.selected.contains(&e.id);
+
+    // Tilled soil.
+    fill_poly(&c, Color::new(0.36, 0.25, 0.15, 1.0));
+    // Fence around the edge.
+    for k in 0..4 {
+        let a = c[k];
+        let b = c[(k + 1) % 4];
+        draw_line(a.x, a.y, b.x, b.y, 1.6 * z, Color::new(0.50, 0.36, 0.20, 1.0));
+    }
+    // Crop rows with little green shoots.
+    let rows = 4;
+    for r in 1..rows {
+        let t = r as f32 / rows as f32;
+        let a = c[3].lerp(c[2], t);
+        let b = c[0].lerp(c[1], t);
+        draw_line(a.x, a.y, b.x, b.y, 2.5 * z, Color::new(0.28, 0.18, 0.10, 0.9));
+        for k in 1..5 {
+            let p = a.lerp(b, k as f32 / 5.0);
+            draw_circle(p.x, p.y - 2.0 * z, 1.4 * z, Color::new(0.45, 0.62, 0.25, 1.0));
+        }
+    }
+    // Owner-coloured corner post.
+    let post = c[2];
+    draw_line(
+        post.x,
+        post.y,
+        post.x,
+        post.y - 10.0 * z,
+        1.5 * z,
+        Color::new(0.30, 0.22, 0.14, 1.0),
+    );
+    fill_poly(
+        &[
+            vec2(post.x, post.y - 10.0 * z),
+            vec2(post.x + 9.0 * z, post.y - 8.0 * z),
+            vec2(post.x, post.y - 5.0 * z),
+        ],
+        player_color(e.owner.unwrap_or(0)),
+    );
+
+    if selected {
+        draw_ellipse_ring(center, 30.0 * z, 15.0 * z, 2.0, gold());
+    }
+    draw_hp_bar(e, center, z, selected, 30.0 * z);
+}
+
 fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     if e.is_foundation() {
         draw_foundation(g, cam, e);
@@ -844,6 +895,10 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     }
     if matches!(e.kind, Kind::Wall | Kind::Gate) {
         draw_wall(g, cam, e);
+        return;
+    }
+    if e.kind == Kind::Farm {
+        draw_farm(g, cam, e);
         return;
     }
     let z = cam.zoom;

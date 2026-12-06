@@ -1354,11 +1354,18 @@ impl Game {
             self.entities[i].task = Task::returning();
             return;
         };
-        let (node_pos, node_ok) = match self.entity(tid) {
+        let (_node_pos, node_ok) = match self.entity(tid) {
             Some(n) => {
-                let fits = n.kind.is_resource()
-                    && n.amount > 0
-                    && n.kind.is_fish() == self.entities[i].kind.is_naval();
+                let owner = self.entities[i].owner;
+                let naval = self.entities[i].kind.is_naval();
+                // Resource nodes, or one of your own completed farms.
+                let fits = n.amount > 0
+                    && n.kind.is_fish() == naval
+                    && (n.kind.is_resource()
+                        || (n.kind == Kind::Farm
+                            && n.is_complete_building()
+                            && n.owner == owner
+                            && !naval));
                 (n.pos, fits)
             }
             None => (Vec2::ZERO, false),
@@ -1371,7 +1378,10 @@ impl Game {
             }
             return;
         }
-        let dist = self.entities[i].dist_to(node_pos);
+        let dist = self
+            .entity(tid)
+            .map(|n| n.dist_to(self.entities[i].pos))
+            .unwrap_or(f32::MAX);
         if dist <= 1.55 {
             self.entities[i].path.clear();
             self.entities[i].path_i = 0;
@@ -1419,15 +1429,17 @@ impl Game {
         let res = self.entities[i].carry_res;
         let pos = self.entities[i].pos;
         let naval = self.entities[i].kind.is_naval();
+        let owner = self.entities[i].owner;
         let mut candidates: Vec<(u32, f32)> = self
             .entities
             .iter()
             .filter(|e| {
                 !e.dead
-                    && e.kind.is_resource()
                     && e.amount > 0
                     && Some(e.id) != exclude
                     && e.kind.is_fish() == naval
+                    && (e.kind.is_resource()
+                        || (e.kind == Kind::Farm && e.owner == owner && !naval))
                     && res.map_or(true, |r| e.kind.resource() == Some(r))
             })
             .map(|e| (e.id, e.pos.distance_squared(pos)))
@@ -1573,6 +1585,13 @@ impl Game {
                     let name = self.entities[fi].kind.name();
                     self.notify(format!("{} completed", name));
                     self.play_sfx(SfxEvent::BuildDone);
+                }
+                // A newly finished farm is immediately put to work by its builder.
+                if self.entities[fi].kind == Kind::Farm && self.entities[i].kind == Kind::Villager {
+                    let fid = self.entities[fi].id;
+                    self.entities[i].task = Task::gather(fid);
+                    self.path_unit_to_entity(i, fid);
+                    return;
                 }
                 // Wall builders carry on along the wall instead of stopping
                 // after a single segment.
@@ -2984,6 +3003,56 @@ mod tests {
             hp <= full_hp - 10.0,
             "spearman did not counter cavalry (hp {hp} of {full_hp})"
         );
+    }
+
+    #[test]
+    fn villagers_gather_food_from_farms() {
+        let mut g = Game::new(6);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::Farm, tc_pos).unwrap();
+        let farm = g.spawn_building(Kind::Farm, 0, tile, true);
+        g.rebuild_blocked();
+        let v = g.units_of(0, Kind::Villager)[0];
+        let before = g.players[0].resources[Res::Food.idx()];
+        let amount_before = g.entity(farm).unwrap().amount;
+        g.issue_command(&[v], Command::Gather(farm), 0);
+        step(&mut g, 40.0);
+        assert!(
+            g.players[0].resources[Res::Food.idx()] > before,
+            "no food was delivered from the farm"
+        );
+        let farm = g.entity(farm).expect("farm was consumed");
+        assert!(farm.amount < amount_before, "farm was not worked");
+        assert!(farm.amount > 0, "farm ran dry too quickly");
+    }
+
+    #[test]
+    fn farm_builder_starts_farming_when_done() {
+        let mut g = Game::new(12);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::Farm, tc_pos).unwrap();
+        let farm = g.place_building(Kind::Farm, 0, tile).unwrap();
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Build(farm), 0);
+        let mut t = 0.0;
+        while t < 40.0 {
+            g.update(1.0 / 30.0);
+            t += 1.0 / 30.0;
+            if g.entity(farm).map(|e| e.build_progress >= 1.0).unwrap_or(false) {
+                break;
+            }
+        }
+        assert!(
+            g.entity(farm).map(|e| e.build_progress >= 1.0).unwrap_or(false),
+            "farm never finished"
+        );
+        let task = g.entity(v).unwrap().task;
+        assert_eq!(task.kind, TaskKind::Gather, "builder did not start farming");
+        assert_eq!(task.target, Some(farm));
     }
 
     #[test]
