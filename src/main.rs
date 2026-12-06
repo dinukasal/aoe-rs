@@ -76,6 +76,8 @@ async fn main() {
     let mut help = false;
     let mut drag_start: Option<Vec2> = None;
     let mut attack_move = false;
+    let mut last_click: Option<(f64, Vec2, u32)> = None;
+    let mut last_group_tap: Option<(f64, usize)> = None;
     let mut last_mouse: Vec2 = mouse_position().into();
     let mut frames = 0u32;
 
@@ -213,8 +215,16 @@ async fn main() {
                     for _ in 0..steps {
                         game.update(dt);
                     }
-                    handle_game_input(&mut game, &cam, mouse, &mut drag_start, &mut attack_move);
+                    handle_game_input(
+                        &mut game,
+                        &cam,
+                        mouse,
+                        &mut drag_start,
+                        &mut attack_move,
+                        &mut last_click,
+                    );
                     handle_hotkeys(&mut game, &mut cam, &mut attack_move);
+                    handle_control_groups(&mut game, &mut cam, &mut last_group_tap);
                 }
             }
 
@@ -379,6 +389,7 @@ fn handle_game_input(
     mouse: Vec2,
     drag_start: &mut Option<Vec2>,
     attack_move: &mut bool,
+    last_click: &mut Option<(f64, Vec2, u32)>,
 ) {
     let over_ui = ui::mouse_over_ui(mouse);
     let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
@@ -443,7 +454,22 @@ fn handle_game_input(
         if let Some(start) = drag_start.take() {
             if !over_ui && !space_held {
                 if start.distance(mouse) < 6.0 {
-                    game.click_select(game.mouse_world, cam, mouse, shift);
+                    let picked = game.pick(game.mouse_world, cam, mouse);
+                    let now = macroquad::time::get_time();
+                    let double_click = match (picked, *last_click) {
+                        (Some(id), Some((t, p, last_id))) => {
+                            id == last_id && now - t < 0.4 && p.distance(mouse) < 12.0
+                        }
+                        _ => false,
+                    };
+                    if double_click {
+                        if let Some(id) = picked {
+                            game.select_same_kind_on_screen(id, cam);
+                        }
+                    } else {
+                        game.click_select(game.mouse_world, cam, mouse, shift);
+                    }
+                    *last_click = picked.map(|id| (now, mouse, id));
                 } else {
                     let min = start.min(mouse);
                     let size = (mouse - start).abs();
@@ -464,17 +490,30 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     }
     let target = game.pick(game.mouse_world, cam, mouse);
 
-    // Right-clicking the ground with a building selected sets its rally point.
+    // Right-clicking the ground (or a resource) with a building selected sets
+    // its rally point; a rally on a resource sends trained villagers there.
     let has_building = selected.iter().any(|id| {
         game.entity(*id)
             .map(|e| e.owner == Some(0) && e.kind.is_building())
             .unwrap_or(false)
     });
-    if has_building && target.is_none() {
-        for id in &selected {
-            game.set_rally(*id, game.mouse_world);
+    if has_building {
+        let target_info = target.and_then(|tid| game.entity(tid).map(|e| (e.kind, e.pos)));
+        match target_info {
+            None => {
+                for id in &selected {
+                    game.set_rally(*id, game.mouse_world);
+                }
+                return;
+            }
+            Some((kind, pos)) if kind.is_resource() => {
+                for id in &selected {
+                    game.set_rally(*id, pos);
+                }
+                return;
+            }
+            _ => {}
         }
-        return;
     }
 
     let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
@@ -539,6 +578,9 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::E) {
                 game.placement = Some(Kind::TownCenter);
             }
+            if is_key_pressed(KeyCode::R) {
+                game.placement = Some(Kind::WatchTower);
+            }
         }
         Kind::TownCenter => {
             if is_key_pressed(KeyCode::Q) {
@@ -565,6 +607,45 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             }
         }
         _ => {}
+    }
+}
+
+fn handle_control_groups(game: &mut Game, cam: &mut Camera, last_tap: &mut Option<(f64, usize)>) {
+    let mod_key = is_key_down(KeyCode::LeftControl)
+        || is_key_down(KeyCode::RightControl)
+        || is_key_down(KeyCode::LeftSuper)
+        || is_key_down(KeyCode::RightSuper);
+    let keys = [
+        (KeyCode::Key1, 0usize),
+        (KeyCode::Key2, 1),
+        (KeyCode::Key3, 2),
+        (KeyCode::Key4, 3),
+        (KeyCode::Key5, 4),
+        (KeyCode::Key6, 5),
+        (KeyCode::Key7, 6),
+        (KeyCode::Key8, 7),
+        (KeyCode::Key9, 8),
+        (KeyCode::Key0, 9),
+    ];
+    for (key, slot) in keys {
+        if !is_key_pressed(key) {
+            continue;
+        }
+        if mod_key {
+            let ids = game.selected.clone();
+            game.assign_control_group(slot, &ids);
+        } else if game.recall_control_group(slot) {
+            // Tapping the same number twice centres the camera on the group.
+            let now = macroquad::time::get_time();
+            let double_tap = last_tap.map_or(false, |(t, last)| last == slot && now - t < 0.4);
+            if double_tap {
+                if let Some(c) = game.selection_center() {
+                    cam.center = c;
+                    cam.clamp();
+                }
+            }
+            *last_tap = Some((now, slot));
+        }
     }
 }
 

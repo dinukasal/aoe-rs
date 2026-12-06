@@ -99,7 +99,11 @@ impl AiState {
         let pop = g.population(owner);
         let cap = g.pop_cap(owner);
         let houses = g.buildings_of(owner, Kind::House).len();
-        if cap - pop <= 2 && wood >= 30 && !g.has_foundation(owner, Kind::House) && houses < 16 {
+        if cap.saturating_sub(pop) <= 2
+            && wood >= 30
+            && !g.has_foundation(owner, Kind::House)
+            && houses < 16
+        {
             self.build(g, Kind::House);
         }
 
@@ -109,6 +113,37 @@ impl AiState {
             && wood >= 175
         {
             self.build(g, Kind::Barracks);
+        }
+
+        // --- A second barracks once the economy can support a bigger army.
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        if g.buildings_of(owner, Kind::Barracks).len() < 2
+            && !g.has_foundation(owner, Kind::Barracks)
+            && wood >= 175
+            && villagers.len() >= 8
+        {
+            self.build(g, Kind::Barracks);
+        }
+
+        // --- A second Town Center once the economy is running.
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        if tcs.len() < 2
+            && villagers.len() >= 10
+            && wood >= 275
+            && !g.has_foundation(owner, Kind::TownCenter)
+        {
+            self.build(g, Kind::TownCenter);
+        }
+
+        // --- Defensive towers, using the stone the AI would otherwise hoard.
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        let stone = g.players[owner as usize].resources[Res::Stone.idx()];
+        if g.buildings_of(owner, Kind::WatchTower).len() < 2
+            && wood >= 100
+            && stone >= 50
+            && !g.has_foundation(owner, Kind::WatchTower)
+        {
+            self.build(g, Kind::WatchTower);
         }
 
         // --- Villagers.
@@ -129,11 +164,20 @@ impl AiState {
             }
         }
 
-        // --- Ages.
+        // --- Ages. Only start an age-up when it is actually affordable, and
+        // retry soon instead of wasting a full timer when it is not.
         if self.age_timer <= 0.0 {
-            self.age_timer = 24.0;
             if let Some(tc) = tcs.first().copied() {
-                g.advance_age(tc);
+                let ready = {
+                    let p = &g.players[owner as usize];
+                    p.age_target.is_none()
+                        && p.next_age().map_or(false, |(cost, _)| p.can_afford(&cost))
+                };
+                if ready && g.advance_age(tc) {
+                    self.age_timer = 40.0;
+                } else {
+                    self.age_timer = 5.0;
+                }
             }
         }
 

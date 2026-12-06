@@ -352,6 +352,7 @@ fn draw_bottom_panel(
                         (Kind::House, "Q"),
                         (Kind::Barracks, "W"),
                         (Kind::TownCenter, "E"),
+                        (Kind::WatchTower, "R"),
                     ] {
                         let s = stats(kind);
                         let enabled = p.can_afford(&s.cost);
@@ -469,7 +470,7 @@ fn draw_bottom_panel(
             Color::new(0.76, 0.72, 0.62, 1.0),
         );
         draw_text(
-            "WASD / edge / space-drag pan  •  Wheel to zoom  •  H Town Center  •  E idle villager  •  P pause  •  F1 help",
+            "WASD / edge / space-drag pan  •  Wheel to zoom  •  H Town Center  •  . idle villager  •  P pause  •  F1 help",
             16.0,
             by + 46.0,
             15.0,
@@ -1134,22 +1135,25 @@ pub fn draw_paused() {
 pub fn draw_help() {
     let w = screen_width();
     let h = screen_height();
-    let r = Rect::new(w / 2.0 - 330.0, h / 2.0 - 250.0, 660.0, 500.0);
+    let r = Rect::new(w / 2.0 - 340.0, 18.0, 680.0, (h - 36.0).min(720.0));
     draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
     draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.09, 0.08, 0.06, 0.98));
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, gold());
     center_text("CONTROLS", w / 2.0, r.y + 40.0, 30.0, gold());
     let lines = [
         "Left click            select unit / building",
+        "Double click          select all of that type on screen",
         "Drag                  box-select your units",
         "Right click           move, gather, attack, build, set rally",
         "Shift + click         add to selection",
+        "Ctrl/ Cmd + 1-9       assign control group",
+        "1-9 (tap twice)       select group (and jump camera)",
         "WASD / arrows / edge  pan camera",
         "Space + drag          pan the map",
         "Mouse wheel           zoom",
         "H                     select all Town Centers",
-        ".                     select an idle villager",
-        "Q / W / E             command-panel hotkeys",
+        ".                     cycle idle villagers",
+        "Q / W / E / R         command-panel hotkeys",
         "A then click          attack-move with soldiers",
         "X                     stop selected units",
         "P                     pause      M  mute      F1  this help",
@@ -1158,16 +1162,18 @@ pub fn draw_help() {
         "",
         "Villagers gather food from berries, wood from trees,",
         "gold and stone from mines, and drop it at the Town Center.",
-        "Build houses for population, barracks for soldiers,",
-        "and advance through the ages to strengthen your army.",
+        "Build houses for population, barracks for soldiers, and",
+        "watch towers to defend; advance through the ages to",
+        "strengthen your army. Rally a Town Center onto a resource",
+        "and new villagers start gathering it.",
         "",
         "Complete the mission objective to win.",
         "If your Town Center is destroyed, you are defeated.",
     ];
-    let mut y = r.y + 80.0;
+    let mut y = r.y + 74.0;
     for l in lines {
         draw_text(l, r.x + 40.0, y, 16.0, parchment());
-        y += 22.0;
+        y += 21.0;
     }
     center_text(
         "Press F1 or Esc to close",

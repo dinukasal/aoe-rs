@@ -499,6 +499,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => (20.0, 16.0),
         Kind::Barracks => (28.0, 20.0),
         Kind::TownCenter => (42.0, 26.0),
+        Kind::WatchTower => (38.0, 14.0),
         _ => (20.0, 14.0),
     };
     let wall_h = wall_h * z;
@@ -525,6 +526,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => Color::new(0.62, 0.52, 0.38, 1.0),
         Kind::Barracks => Color::new(0.48, 0.42, 0.34, 1.0),
         Kind::TownCenter => Color::new(0.62, 0.60, 0.54, 1.0),
+        Kind::WatchTower => Color::new(0.58, 0.56, 0.50, 1.0),
         _ => Color::new(0.55, 0.5, 0.42, 1.0),
     };
     fill_poly(&[left, front, front + up, left + up], shade(wall_col, 0.78));
@@ -568,6 +570,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => Color::new(0.52, 0.30, 0.20, 1.0),
         Kind::Barracks => Color::new(0.42, 0.24, 0.18, 1.0),
         Kind::TownCenter => Color::new(0.36, 0.34, 0.42, 1.0),
+        Kind::WatchTower => Color::new(0.30, 0.30, 0.36, 1.0),
         _ => Color::new(0.5, 0.3, 0.2, 1.0),
     };
     let edges = [(back, right), (right, front), (front, left), (left, back)];

@@ -94,6 +94,7 @@ pub enum Kind {
     TownCenter,
     House,
     Barracks,
+    WatchTower,
     Tree,
     BerryBush,
     GoldMine,
@@ -106,7 +107,10 @@ impl Kind {
     }
 
     pub fn is_building(self) -> bool {
-        matches!(self, Kind::TownCenter | Kind::House | Kind::Barracks)
+        matches!(
+            self,
+            Kind::TownCenter | Kind::House | Kind::Barracks | Kind::WatchTower
+        )
     }
 
     pub fn is_resource(self) -> bool {
@@ -264,6 +268,19 @@ pub fn stats(kind: Kind) -> Stats {
             foot: (3, 3),
             cost: [0, 175, 0, 0],
             build_time: 25.0,
+            ..Default::default()
+        },
+        Kind::WatchTower => Stats {
+            name: "Watch Tower",
+            hp: 700.0,
+            radius: 1.0,
+            attack: 6.0,
+            range: 7.0,
+            interval: 2.0,
+            foot: (2, 2),
+            cost: [0, 100, 0, 50],
+            build_time: 20.0,
+            projectile: true,
             ..Default::default()
         },
         Kind::Tree => Stats {

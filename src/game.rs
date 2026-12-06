@@ -102,6 +102,13 @@ pub struct Game {
     pub losses: u32,
     #[serde(skip, default)]
     pub sound_events: Vec<SfxEvent>,
+
+    /// Number-key groups, persisted with the save so they survive a reload.
+    #[serde(default = "empty_control_groups")]
+    pub control_groups: [Vec<u32>; 10],
+    /// Rotates through idle villagers so `.` doesn't always pick the same one.
+    #[serde(skip, default)]
+    idle_cycle: usize,
 }
 
 impl Game {
@@ -134,6 +141,8 @@ impl Game {
             kills: 0,
             losses: 0,
             sound_events: Vec::new(),
+            control_groups: empty_control_groups(),
+            idle_cycle: 0,
         };
         g.generate(seed);
         g.rebuild_blocked();
@@ -668,8 +677,11 @@ impl Game {
             self.blocked_dirty = true;
             self.rebuild_blocked();
         }
-        self.selected
-            .retain(|id| self.entities.iter().any(|e| e.id == *id));
+        let alive: Vec<u32> = self.entities.iter().map(|e| e.id).collect();
+        self.selected.retain(|id| alive.contains(id));
+        for group in &mut self.control_groups {
+            group.retain(|id| alive.contains(id));
+        }
 
         for n in &mut self.notices {
             n.ttl -= dt;
@@ -972,6 +984,9 @@ impl Game {
         let Some(t) = self.entity(target) else { return };
         let armor = stats(t.kind).armor;
         let target_owner = t.owner;
+        let target_kind = t.kind;
+        let was_complete_building = t.is_complete_building();
+        let was_recently_hit = t.attacked_timer > 0.0;
         let dmg = (atk - armor).max(1.0);
         let mut killed = false;
         if let Some(tm) = self.entity_mut(target) {
@@ -988,6 +1003,12 @@ impl Game {
             } else if target_owner.is_some() {
                 self.kills += 1;
             }
+        }
+        // Warn once per building every few seconds, like the classic "under
+        // attack" alarm, instead of spamming a notice for every arrow.
+        if target_owner == Some(self.player) && was_complete_building && !was_recently_hit {
+            self.notify(format!("Your {} is under attack!", target_kind.name()));
+            self.play_sfx(SfxEvent::Alert);
         }
     }
 
@@ -1153,6 +1174,22 @@ impl Game {
         self.set_idle(i);
     }
 
+    /// Resource node whose footprint covers a world point, if any.
+    pub fn resource_at(&self, p: Vec2) -> Option<u32> {
+        self.entities
+            .iter()
+            .find(|e| {
+                !e.dead
+                    && e.kind.is_resource()
+                    && e.amount > 0
+                    && p.x >= e.footprint_min().x
+                    && p.x < e.footprint_max().x
+                    && p.y >= e.footprint_min().y
+                    && p.y < e.footprint_max().y
+            })
+            .map(|e| e.id)
+    }
+
     fn nearest_dropoff(&self, owner: u32, pos: Vec2) -> Option<u32> {
         self.entities
             .iter()
@@ -1286,7 +1323,18 @@ impl Game {
             let pos = self.spawn_spot_near_building(bi);
             let rally = self.entities[bi].rally;
             let id = self.spawn_unit(kind, owner, pos);
-            if pos.distance(rally) > 2.0 {
+            // A rally point on a resource sends new villagers straight to work.
+            let gather_target = if kind == Kind::Villager {
+                self.resource_at(rally)
+            } else {
+                None
+            };
+            if let Some(rid) = gather_target {
+                if let Some(ui) = self.index_of(id) {
+                    self.entities[ui].task = Task::gather(rid);
+                    self.path_unit_to_entity(ui, rid);
+                }
+            } else if pos.distance(rally) > 2.0 {
                 if let Some(ui) = self.index_of(id) {
                     self.entities[ui].task = Task::moving(rally);
                     self.path_unit_to_point(ui, rally);
@@ -1500,21 +1548,89 @@ impl Game {
     }
 
     pub fn select_idle_villager(&mut self) -> Option<u32> {
-        let idle = self
+        let mut idle: Vec<u32> = self
             .entities
             .iter()
-            .find(|e| {
+            .filter(|e| {
                 !e.dead
                     && e.owner == Some(self.player)
                     && e.kind == Kind::Villager
                     && e.task.kind == TaskKind::Idle
             })
-            .map(|e| e.id);
-        let any = self.units_of(self.player, Kind::Villager).first().copied();
-        let picked = idle.or(any)?;
+            .map(|e| e.id)
+            .collect();
+        if idle.is_empty() {
+            idle = self.units_of(self.player, Kind::Villager);
+        }
+        if idle.is_empty() {
+            return None;
+        }
+        let picked = idle[self.idle_cycle % idle.len()];
+        self.idle_cycle = (self.idle_cycle + 1) % idle.len();
         self.selected = vec![picked];
         self.play_sfx(SfxEvent::Select);
         Some(picked)
+    }
+
+    /// Stores the current selection (alive units only) under a number key.
+    pub fn assign_control_group(&mut self, slot: usize, ids: &[u32]) {
+        if slot >= self.control_groups.len() {
+            return;
+        }
+        self.control_groups[slot] = ids
+            .iter()
+            .copied()
+            .filter(|id| self.entity(*id).is_some())
+            .collect();
+        if !self.control_groups[slot].is_empty() {
+            self.play_sfx(SfxEvent::Click);
+        }
+    }
+
+    /// Selects a control group. Returns false when the group is empty.
+    pub fn recall_control_group(&mut self, slot: usize) -> bool {
+        let Some(group) = self.control_groups.get(slot) else {
+            return false;
+        };
+        let ids: Vec<u32> = group
+            .iter()
+            .copied()
+            .filter(|id| self.entity(*id).is_some())
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.selected = ids;
+        self.play_sfx(SfxEvent::Select);
+        true
+    }
+
+    /// Double-click behaviour: selects every unit of the same type that is
+    /// currently on screen.
+    pub fn select_same_kind_on_screen(&mut self, id: u32, cam: &Camera) -> bool {
+        let Some(e) = self.entity(id) else {
+            return false;
+        };
+        let kind = e.kind;
+        if !kind.is_unit() {
+            return false;
+        }
+        let ids: Vec<u32> = self
+            .entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(self.player) && e.kind == kind)
+            .filter(|e| {
+                let s = cam.world_to_screen(e.pos);
+                s.x >= 0.0 && s.x <= cam.viewport.x && s.y >= 0.0 && s.y <= cam.viewport.y
+            })
+            .map(|e| e.id)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.selected = ids;
+        self.play_sfx(SfxEvent::Select);
+        true
     }
 
     pub fn click_select(&mut self, world: Vec2, cam: &Camera, mouse: Vec2, additive: bool) {
@@ -1804,6 +1920,7 @@ impl Game {
                 Kind::TownCenter => 9.0,
                 Kind::House => 5.0,
                 Kind::Barracks => 6.5,
+                Kind::WatchTower => 8.0,
                 _ => 6.0,
             };
             let r2 = r * r;
@@ -2045,6 +2162,10 @@ fn default_true() -> bool {
 
 fn default_speed() -> f32 {
     1.0
+}
+
+fn empty_control_groups() -> [Vec<u32>; 10] {
+    std::array::from_fn(|_| Vec::new())
 }
 
 fn vec2_zero() -> Vec2 {
@@ -2395,5 +2516,102 @@ mod tests {
         g.entity_mut(tc).unwrap().dead = true;
         g.update(1.0 / 30.0);
         assert_eq!(g.outcome, Some(Outcome::Defeat));
+    }
+
+    #[test]
+    fn watch_tower_costs_stone() {
+        let mut g = Game::new(12);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::WatchTower, pos).unwrap();
+        let stone = g.players[0].resources[Res::Stone.idx()];
+        assert!(g.place_building(Kind::WatchTower, 0, tile).is_some());
+        assert_eq!(g.players[0].resources[Res::Stone.idx()], stone - 50);
+    }
+
+    #[test]
+    fn watch_tower_shoots_enemies() {
+        let mut g = Game::new(11);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let tower = g.spawn_building(Kind::WatchTower, 0, (spot.0 + 2, spot.1), true);
+        g.rebuild_blocked();
+        let tpos = g.entity(tower).unwrap().pos;
+        let enemy = g.spawn_unit(Kind::Militia, 1, tpos + vec2(3.0, 0.0));
+        let hp = g.entity(enemy).unwrap().hp;
+        step(&mut g, 4.0);
+        assert!(
+            g.entity(enemy).map(|e| e.hp).unwrap_or(0.0) < hp,
+            "tower never damaged the enemy"
+        );
+    }
+
+    #[test]
+    fn rally_on_resource_makes_new_villagers_gather() {
+        let mut g = Game::new(14);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let tree = g
+            .entities
+            .iter()
+            .filter(|e| !e.dead && e.kind == Kind::Tree)
+            .min_by(|a, b| {
+                a.pos
+                    .distance(tc_pos)
+                    .partial_cmp(&b.pos.distance(tc_pos))
+                    .unwrap()
+            })
+            .map(|e| e.id)
+            .unwrap();
+        let tree_pos = g.entity(tree).unwrap().pos;
+        g.set_rally(tc, tree_pos);
+        assert!(g.train(tc, Kind::Villager));
+        let wood = g.players[0].resources[Res::Wood.idx()];
+        step(&mut g, 45.0);
+        assert!(
+            g.players[0].resources[Res::Wood.idx()] > wood,
+            "rallied villager never gathered wood"
+        );
+    }
+
+    #[test]
+    fn control_groups_assign_and_recall() {
+        let mut g = Game::new(15);
+        let vills = g.units_of(0, Kind::Villager);
+        assert!(!vills.is_empty());
+        g.assign_control_group(3, &vills);
+        g.selected.clear();
+        assert!(g.recall_control_group(3));
+        assert_eq!(g.selected, vills);
+        assert!(!g.recall_control_group(4));
+    }
+
+    #[test]
+    fn under_attack_alert_for_player_building() {
+        let mut g = Game::new(16);
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        g.notices.clear();
+        g.drain_sounds();
+        g.damage(tc, 5.0, 1);
+        assert!(g.notices.iter().any(|n| n.text.contains("under attack")));
+        assert!(g.drain_sounds().contains(&SfxEvent::Alert));
+    }
+
+    #[test]
+    fn double_click_selects_same_kind_on_screen() {
+        let mut g = Game::new(18);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let a = g.spawn_unit(Kind::Militia, 0, p);
+        let _b = g.spawn_unit(Kind::Militia, 0, p + vec2(1.0, 0.0));
+        let _c = g.spawn_unit(Kind::Archer, 0, p + vec2(0.0, 1.0));
+        let mut cam = Camera::new();
+        cam.center = p;
+        assert!(g.select_same_kind_on_screen(a, &cam));
+        assert_eq!(g.selected.len(), 2);
+        for id in &g.selected {
+            assert_eq!(g.entity(*id).unwrap().kind, Kind::Militia);
+        }
     }
 }

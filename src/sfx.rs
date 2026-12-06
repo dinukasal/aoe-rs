@@ -20,9 +20,10 @@ pub enum SfxEvent {
     Defeat,
     Error,
     Deposit,
+    Alert,
 }
 
-pub const SFX_COUNT: usize = 14;
+pub const SFX_COUNT: usize = 15;
 
 impl SfxEvent {
     pub const ALL: [SfxEvent; SFX_COUNT] = [
@@ -40,6 +41,7 @@ impl SfxEvent {
         SfxEvent::Defeat,
         SfxEvent::Error,
         SfxEvent::Deposit,
+        SfxEvent::Alert,
     ];
 
     pub fn idx(self) -> usize {
@@ -54,6 +56,7 @@ impl SfxEvent {
             SfxEvent::Melee => 0.09,
             SfxEvent::Arrow => 0.09,
             SfxEvent::Click => 0.05,
+            SfxEvent::Alert => 1.0,
             _ => 0.02,
         }
     }
@@ -74,6 +77,7 @@ impl SfxEvent {
             SfxEvent::Defeat => 0.65,
             SfxEvent::Error => 0.45,
             SfxEvent::Deposit => 0.4,
+            SfxEvent::Alert => 0.55,
         }
     }
 }
@@ -304,6 +308,12 @@ fn samples_for(ev: SfxEvent) -> Vec<f32> {
             let mut b = empty(0.18);
             tone(&mut b, 0.0, 0.06, 1046.5, 1046.5, 0.18, Wave::Sine);
             tone(&mut b, 0.06, 0.09, 1318.5, 1318.5, 0.16, Wave::Sine);
+            finish(b)
+        }
+        SfxEvent::Alert => {
+            let mut b = empty(0.55);
+            tone(&mut b, 0.0, 0.2, 330.0, 330.0, 0.26, Wave::Square);
+            tone(&mut b, 0.24, 0.24, 262.0, 262.0, 0.22, Wave::Square);
             finish(b)
         }
     }
