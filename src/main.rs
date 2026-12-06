@@ -311,6 +311,17 @@ async fn main() {
                 if let Some(view) = escape {
                     match ui::draw_escape_menu(&game, &saves, view) {
                         EscapeChoice::Resume => escape = None,
+                        EscapeChoice::Save => {
+                            let path = Game::new_save_path();
+                            match game.save_to_file(&path) {
+                                Ok(()) => {
+                                    sfx.play(SfxEvent::Click);
+                                    saves = Game::list_saves();
+                                    escape = Some(EscapeView::Saves);
+                                }
+                                Err(e) => game.notify(format!("Save failed: {e}")),
+                            }
+                        }
                         EscapeChoice::OpenSaves => escape = Some(EscapeView::Saves),
                         EscapeChoice::OpenStats => escape = Some(EscapeView::Stats),
                         EscapeChoice::Back => escape = Some(EscapeView::Main),

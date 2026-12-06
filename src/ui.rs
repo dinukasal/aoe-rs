@@ -75,6 +75,7 @@ pub enum EscapeView {
 pub enum EscapeChoice {
     None,
     Resume,
+    Save,
     OpenSaves,
     OpenStats,
     Back,
@@ -1398,7 +1399,7 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
     match view {
         EscapeView::Main => {
             let pw = 360.0;
-            let ph = 396.0;
+            let ph = 454.0;
             let x = (w - pw) / 2.0;
             let y = (h - ph) / 2.0;
             draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
@@ -1418,6 +1419,7 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
             let mut by = y + 102.0;
             let buttons = [
                 ("RESUME", EscapeChoice::Resume),
+                ("SAVE GAME", EscapeChoice::Save),
                 ("LOAD GAME", EscapeChoice::OpenSaves),
                 ("STATS", EscapeChoice::OpenStats),
                 ("MAIN MENU", EscapeChoice::MainMenu),
@@ -1438,7 +1440,7 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
             let y = (h - ph) / 2.0;
             draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
             draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
-            center_text("LOAD SAVED GAME", w / 2.0, y + 44.0, 30.0, gold());
+            center_text("SAVED GAMES", w / 2.0, y + 44.0, 30.0, gold());
 
             let top = y + 72.0;
             let row_h = 64.0;
@@ -1446,7 +1448,7 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
             if entries.is_empty() {
                 center_text("No saved games yet", w / 2.0, top + 42.0, 22.0, parchment());
                 center_text(
-                    "Press F5 (or Cmd+S) during a game to save one.",
+                    "Use SAVE GAME in the game menu (or F5) to save one.",
                     w / 2.0,
                     top + 72.0,
                     15.0,

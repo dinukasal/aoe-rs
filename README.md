@@ -18,7 +18,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - Computer opponent that gathers, builds houses, barracks and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
 - **Campaign with six missions** (conquest, survival and economy objectives), progressive unlocking and a level-select screen, plus skirmish on a chosen map.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens. The alarm notices when your buildings are under attack.
-- In-game Escape menu: resume, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
+- In-game Escape menu: resume, save the game, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select, Shift-additive selection and an adjustable HUD text size (Ctrl + = / Ctrl + -).
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
 - Procedurally synthesised sound effects (selection, commands, chopping, building, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) with a mute toggle – no audio files needed.
@@ -64,7 +64,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Space + drag | Pan the map |
 | P | Pause |
 | M | Mute/unmute sound |
-| F5 / Cmd+S | Save game (to `savegame.json`) |
+| F5 / Cmd+S | Save game (also via SAVE GAME in the Esc menu) |
 | F9 / Cmd+O | Load game |
 | F1 | Controls overlay |
 | Esc | Cancel placement / open the game menu (resume, load, stats) |
