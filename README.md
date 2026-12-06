@@ -8,12 +8,15 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 
 - Isometric 64×64 map with forests, berry bushes, gold and stone mines, water and fog of war.
 - Four resources (food, wood, gold, stone), villager gathering with carry capacity and drop-off at Town Centers.
-- Buildings: Town Center, House, Barracks and Watch Tower (a stone-powered defensive tower). Foundations are constructed by villagers and block movement.
+- Buildings: Town Center, House, Barracks, Watch Tower (a stone-powered defensive tower) and Dock. Foundations are constructed by villagers and block movement.
+- **Naval warfare**: fish shoals (and rich tuna shoals) in the seas, fishing boats that net food and drop it at a Dock, and war galleys that loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
+- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish.
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
 - Combat with melee and projectile attacks, armor, Town Center and Watch Tower arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses, barracks and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
-- **Campaign with six missions** (conquest, survival and economy objectives), progressive unlocking and a level-select screen, plus a random-map skirmish mode.
+- **Campaign with six missions** (conquest, survival and economy objectives), progressive unlocking and a level-select screen, plus skirmish on a chosen map.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens. The alarm notices when your buildings are under attack.
+- In-game Escape menu: resume, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select and Shift-additive selection.
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
 - Procedurally synthesised sound effects (selection, commands, chopping, building, combat, training, age-ups, alarms, victory/defeat) with a mute toggle – no audio files needed.
@@ -49,7 +52,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Mouse wheel | Zoom |
 | H | Select all Town Centers |
 | `.` | Cycle idle villagers |
-| Q / W / E / R | Contextual command-panel hotkeys |
+| Q / W / E / R / T | Contextual command-panel hotkeys |
 | A then click | Attack-move with soldiers |
 | X | Stop selected units |
 | Space + drag | Pan the map |
@@ -58,7 +61,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | F5 / Cmd+S | Save game (to `savegame.json`) |
 | F9 / Cmd+O | Load game |
 | F1 | Controls overlay |
-| Esc | Cancel placement / clear selection |
+| Esc | Cancel placement / open the game menu (resume, load, stats) |
 | R | Replay after victory/defeat |
 | N | Next level after a campaign victory |
 
@@ -69,7 +72,8 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 3. Train villagers continuously and keep them gathering.
 4. Train Militia and Archers, then right-click the enemy base to attack.
 5. Advance ages at the Town Center to make your new units stronger.
-6. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own.
+6. Build a **Dock** (150 wood) on the shore, then train **Fishing Boats** to net the fish shoals and **War Galleys** to rule the water.
+7. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own.
 
 ## Campaign
 
@@ -84,7 +88,7 @@ Choose **CAMPAIGN** on the title screen. Winning a mission unlocks the next one;
 | 5 | Imperial Ambition | Crush the red capital |
 | 6 | Last Stand | Survive 7 minutes with two Town Centers |
 
-**SKIRMISH** starts a random-map match with the standard rules instead.
+**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands) and starts a match with the standard rules instead.
 
 ## Architecture
 
@@ -110,7 +114,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-36 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, and a 5-minute soak simulation.
+42 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production and a 5-minute soak simulation.
 
 ## Prior art
 

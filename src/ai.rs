@@ -268,6 +268,7 @@ fn nearest_resource(g: &Game, pos: Vec2, want: Option<Res>) -> Option<u32> {
         .filter(|e| {
             !e.dead
                 && e.kind.is_resource()
+                && !e.kind.is_fish() // the AI has no navy
                 && e.amount > 0
                 && want.map_or(true, |r| e.kind.resource() == Some(r))
         })

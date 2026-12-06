@@ -95,33 +95,55 @@ pub enum Kind {
     House,
     Barracks,
     WatchTower,
+    Dock,
+    FishingBoat,
+    WarShip,
     Tree,
     BerryBush,
     GoldMine,
     StoneMine,
+    Fish,
+    Tuna,
 }
 
 impl Kind {
     pub fn is_unit(self) -> bool {
-        matches!(self, Kind::Villager | Kind::Militia | Kind::Archer)
+        matches!(
+            self,
+            Kind::Villager | Kind::Militia | Kind::Archer | Kind::FishingBoat | Kind::WarShip
+        )
     }
 
     pub fn is_building(self) -> bool {
         matches!(
             self,
-            Kind::TownCenter | Kind::House | Kind::Barracks | Kind::WatchTower
+            Kind::TownCenter
+                | Kind::House
+                | Kind::Barracks
+                | Kind::WatchTower
+                | Kind::Dock
         )
     }
 
     pub fn is_resource(self) -> bool {
         matches!(
             self,
-            Kind::Tree | Kind::BerryBush | Kind::GoldMine | Kind::StoneMine
+            Kind::Tree | Kind::BerryBush | Kind::GoldMine | Kind::StoneMine | Kind::Fish | Kind::Tuna
         )
     }
 
     pub fn is_military(self) -> bool {
-        matches!(self, Kind::Militia | Kind::Archer)
+        matches!(self, Kind::Militia | Kind::Archer | Kind::WarShip)
+    }
+
+    /// Units that only travel on water.
+    pub fn is_naval(self) -> bool {
+        matches!(self, Kind::FishingBoat | Kind::WarShip)
+    }
+
+    /// Raw food in a fish shoal, if this is a water resource.
+    pub fn is_fish(self) -> bool {
+        matches!(self, Kind::Fish | Kind::Tuna)
     }
 
     /// Blocks the pathfinding grid.
@@ -135,6 +157,7 @@ impl Kind {
             Kind::BerryBush => Some(Res::Food),
             Kind::GoldMine => Some(Res::Gold),
             Kind::StoneMine => Some(Res::Stone),
+            Kind::Fish | Kind::Tuna => Some(Res::Food),
             _ => None,
         }
     }
@@ -283,6 +306,42 @@ pub fn stats(kind: Kind) -> Stats {
             projectile: true,
             ..Default::default()
         },
+        Kind::Dock => Stats {
+            name: "Dock",
+            hp: 1100.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 150, 0, 0],
+            build_time: 25.0,
+            dropoff: true,
+            ..Default::default()
+        },
+        Kind::FishingBoat => Stats {
+            name: "Fishing Boat",
+            hp: 90.0,
+            radius: 0.42,
+            speed: 2.4,
+            cost: [0, 75, 0, 0],
+            train_time: 12.0,
+            gather: true,
+            aggro: 1.0,
+            ..Default::default()
+        },
+        Kind::WarShip => Stats {
+            name: "War Galley",
+            hp: 240.0,
+            radius: 0.5,
+            speed: 2.6,
+            attack: 7.0,
+            range: 6.0,
+            interval: 1.6,
+            cost: [0, 120, 40, 0],
+            train_time: 18.0,
+            military: true,
+            projectile: true,
+            aggro: 6.0,
+            ..Default::default()
+        },
         Kind::Tree => Stats {
             name: "Tree",
             hp: 999.0,
@@ -307,6 +366,18 @@ pub fn stats(kind: Kind) -> Stats {
             foot: (1, 1),
             ..Default::default()
         },
+        Kind::Fish => Stats {
+            name: "Fish Shoal",
+            hp: 999.0,
+            foot: (1, 1),
+            ..Default::default()
+        },
+        Kind::Tuna => Stats {
+            name: "Tuna Shoal",
+            hp: 999.0,
+            foot: (1, 1),
+            ..Default::default()
+        },
     }
 }
 
@@ -316,6 +387,8 @@ pub fn resource_amount(kind: Kind) -> u32 {
         Kind::BerryBush => 125,
         Kind::GoldMine => 200,
         Kind::StoneMine => 150,
+        Kind::Fish => 120,
+        Kind::Tuna => 260,
         _ => 0,
     }
 }

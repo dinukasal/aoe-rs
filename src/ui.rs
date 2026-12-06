@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::entity::*;
-use crate::game::{Game, Outcome, SaveEntry};
+use crate::game::{Game, MapKind, Outcome, SaveEntry};
 use crate::levels::{CampaignProgress, LEVELS};
 use crate::util::{
     Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment, player_color,
@@ -17,6 +17,7 @@ pub enum UiAction {
     Stop,
     Speed(f32),
     Pause,
+    Menu,
     JumpCamera(Vec2),
 }
 
@@ -36,6 +37,13 @@ pub enum LevelChoice {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MapChoice {
+    None,
+    Back,
+    Start(MapKind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SavesChoice {
     None,
     Back,
@@ -48,6 +56,25 @@ pub enum OutcomeChoice {
     Replay,
     Next,
     Menu,
+}
+
+/// Which page of the in-game Escape menu is showing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EscapeView {
+    Main,
+    Saves,
+    Stats,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EscapeChoice {
+    None,
+    Resume,
+    OpenSaves,
+    OpenStats,
+    Back,
+    MainMenu,
+    Load(usize),
 }
 
 pub const TOP_BAR_H: f32 = 36.0;
@@ -251,7 +278,7 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
     x += 92.0;
     draw_text(p.age.name(), x, 24.0, 18.0, gold());
 
-    // Right side: clock + speed + pause.
+    // Right side: clock + speed + pause + menu.
     let mut rx = w - 10.0;
     let pause_rect = Rect::new(rx - 30.0, 7.0, 30.0, 22.0);
     if small_btn(
@@ -262,6 +289,22 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
         clicked,
     ) {
         actions.push(UiAction::Pause);
+    }
+    rx -= 36.0;
+    let menu_rect = Rect::new(rx - 30.0, 7.0, 30.0, 22.0);
+    if small_btn(menu_rect, "", false, mouse, clicked) {
+        actions.push(UiAction::Menu);
+    }
+    for k in 0..3 {
+        let ly = menu_rect.y + 7.0 + k as f32 * 4.0;
+        draw_line(
+            menu_rect.x + 9.0,
+            ly,
+            menu_rect.x + menu_rect.w - 9.0,
+            ly,
+            1.5,
+            parchment(),
+        );
     }
     rx -= 36.0;
     for s in [3.0f32, 2.0, 1.0] {
@@ -353,6 +396,7 @@ fn draw_bottom_panel(
                         (Kind::Barracks, "W"),
                         (Kind::TownCenter, "E"),
                         (Kind::WatchTower, "R"),
+                        (Kind::Dock, "T"),
                     ] {
                         let s = stats(kind);
                         let enabled = p.can_afford(&s.cost);
@@ -427,6 +471,26 @@ fn draw_bottom_panel(
                 }
                 Kind::Barracks => {
                     for (kind, hot) in [(Kind::Militia, "Q"), (Kind::Archer, "W")] {
+                        let s = stats(kind);
+                        let enabled = p.can_afford(&s.cost)
+                            && g.population(g.player) + g.queued_pop(g.player) + s.pop
+                                <= g.pop_cap(g.player);
+                        if draw_btn(
+                            Rect::new(bx, by, bw, bh),
+                            s.name,
+                            hot,
+                            &s.cost,
+                            enabled,
+                            mouse,
+                            clicked,
+                        ) {
+                            actions.push(UiAction::Train(kind));
+                        }
+                        bx += bw + gap;
+                    }
+                }
+                Kind::Dock => {
+                    for (kind, hot) in [(Kind::FishingBoat, "Q"), (Kind::WarShip, "W")] {
                         let s = stats(kind);
                         let enabled = p.can_afford(&s.cost)
                             && g.population(g.player) + g.queued_pop(g.player) + s.pop
@@ -962,6 +1026,79 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
     LevelChoice::None
 }
 
+pub fn draw_map_select() -> MapChoice {
+    let w = screen_width();
+    let h = screen_height();
+    menu_background(w, h);
+    center_text("SKIRMISH", w / 2.0, h * 0.09, 46.0, gold());
+    center_text("Choose a map", w / 2.0, h * 0.09 + 28.0, 17.0, parchment());
+
+    let mouse: Vec2 = mouse_position().into();
+    let clicked = is_mouse_button_released(MouseButton::Left);
+
+    let panel_w = (w - 120.0).min(880.0);
+    let x0 = (w - panel_w) / 2.0;
+    let top = h * 0.20;
+    let row_h = ((h * 0.66) / MapKind::ALL.len() as f32).min(96.0);
+
+    for (i, kind) in MapKind::ALL.iter().enumerate() {
+        let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 10.0);
+        let hover = contains(r, mouse);
+        draw_rectangle(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if hover {
+                Color::new(0.24, 0.20, 0.11, 1.0)
+            } else {
+                Color::new(0.15, 0.13, 0.09, 0.97)
+            },
+        );
+        draw_rectangle_lines(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            1.5,
+            if hover {
+                gold()
+            } else {
+                Color::new(0.42, 0.35, 0.20, 1.0)
+            },
+        );
+        draw_text(kind.name(), r.x + 26.0, r.y + 30.0, 22.0, parchment());
+        draw_text(
+            kind.desc(),
+            r.x + 26.0,
+            r.y + 56.0,
+            15.0,
+            Color::new(0.7, 0.67, 0.56, 1.0),
+        );
+        let label = "SET SAIL >";
+        let lw = measure_text(label, None, 15, 1.0).width;
+        draw_text(
+            label,
+            r.x + r.w - 20.0 - lw,
+            r.y + r.h / 2.0 + 5.0,
+            15.0,
+            Color::new(0.6, 0.85, 0.5, 1.0),
+        );
+        if hover && clicked {
+            return MapChoice::Start(*kind);
+        }
+    }
+
+    let back = Rect::new(x0, h - 52.0, 130.0, 34.0);
+    if small_text_button(back, "< BACK", mouse, clicked) {
+        return MapChoice::Back;
+    }
+    if is_key_pressed(KeyCode::Escape) {
+        return MapChoice::Back;
+    }
+    MapChoice::None
+}
+
 pub fn draw_saves_menu(entries: &[SaveEntry]) -> SavesChoice {
     let w = screen_width();
     let h = screen_height();
@@ -1132,6 +1269,193 @@ pub fn draw_paused() {
     );
 }
 
+/// In-game Escape menu: resume, load a saved game (with the save list) or
+/// inspect the player's stats.
+pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> EscapeChoice {
+    let w = screen_width();
+    let h = screen_height();
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.62));
+    let mouse: Vec2 = mouse_position().into();
+    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mission = g
+        .level_id
+        .and_then(|i| LEVELS.get(i))
+        .map(|l| l.name)
+        .unwrap_or("Skirmish");
+
+    match view {
+        EscapeView::Main => {
+            let pw = 360.0;
+            let ph = 396.0;
+            let x = (w - pw) / 2.0;
+            let y = (h - ph) / 2.0;
+            draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
+            draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
+            center_text("GAME MENU", w / 2.0, y + 48.0, 32.0, gold());
+            center_text(
+                &format!("{mission}  •  {}", g.clock()),
+                w / 2.0,
+                y + 74.0,
+                16.0,
+                gray(),
+            );
+
+            let mut choice = EscapeChoice::None;
+            let bw = pw - 72.0;
+            let bh = 48.0;
+            let mut by = y + 102.0;
+            let buttons = [
+                ("RESUME", EscapeChoice::Resume),
+                ("LOAD GAME", EscapeChoice::OpenSaves),
+                ("STATS", EscapeChoice::OpenStats),
+                ("MAIN MENU", EscapeChoice::MainMenu),
+            ];
+            for (label, c) in buttons {
+                if big_button(Rect::new(x + 36.0, by, bw, bh), label, mouse, clicked) {
+                    choice = c;
+                }
+                by += bh + 10.0;
+            }
+            center_text("Esc resumes", w / 2.0, y + ph - 18.0, 14.0, gray());
+            choice
+        }
+        EscapeView::Saves => {
+            let pw = (w - 80.0).min(760.0);
+            let ph = (h - 80.0).min(560.0);
+            let x = (w - pw) / 2.0;
+            let y = (h - ph) / 2.0;
+            draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
+            draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
+            center_text("LOAD SAVED GAME", w / 2.0, y + 44.0, 30.0, gold());
+
+            let top = y + 72.0;
+            let row_h = 64.0;
+            let max_rows = (((ph - 150.0) / row_h) as usize).max(1);
+            if entries.is_empty() {
+                center_text("No saved games yet", w / 2.0, top + 42.0, 22.0, parchment());
+                center_text(
+                    "Press F5 (or Cmd+S) during a game to save one.",
+                    w / 2.0,
+                    top + 72.0,
+                    15.0,
+                    gray(),
+                );
+            }
+            for (i, e) in entries.iter().take(max_rows).enumerate() {
+                let r = Rect::new(x + 24.0, top + i as f32 * row_h, pw - 48.0, row_h - 8.0);
+                let hover = contains(r, mouse);
+                draw_rectangle(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    if hover {
+                        Color::new(0.24, 0.20, 0.11, 1.0)
+                    } else {
+                        Color::new(0.15, 0.13, 0.09, 0.97)
+                    },
+                );
+                draw_rectangle_lines(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    1.5,
+                    if hover {
+                        gold()
+                    } else {
+                        Color::new(0.42, 0.35, 0.20, 1.0)
+                    },
+                );
+                draw_text(&e.summary, r.x + 16.0, r.y + 24.0, 18.0, parchment());
+                draw_text(&e.detail, r.x + 16.0, r.y + 44.0, 13.0, gray());
+                let label = "LOAD >";
+                let lw = measure_text(label, None, 15, 1.0).width;
+                draw_text(
+                    label,
+                    r.x + r.w - 16.0 - lw,
+                    r.y + r.h / 2.0 + 5.0,
+                    15.0,
+                    Color::new(0.6, 0.85, 0.5, 1.0),
+                );
+                if hover && clicked {
+                    return EscapeChoice::Load(i);
+                }
+            }
+
+            let back = Rect::new(x + 24.0, y + ph - 48.0, 130.0, 32.0);
+            if small_text_button(back, "< BACK", mouse, clicked) {
+                return EscapeChoice::Back;
+            }
+            EscapeChoice::None
+        }
+        EscapeView::Stats => {
+            let pw = (w - 80.0).min(540.0);
+            let ph = (h - 80.0).min(560.0);
+            let x = (w - pw) / 2.0;
+            let y = (h - ph) / 2.0;
+            draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
+            draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
+            center_text("STATS", w / 2.0, y + 44.0, 30.0, gold());
+
+            let p = &g.players[g.player as usize];
+            let villagers = g.count_kind(g.player, Kind::Villager);
+            let army = g
+                .entities
+                .iter()
+                .filter(|e| {
+                    !e.dead && e.owner == Some(g.player) && e.kind.is_military()
+                })
+                .count();
+            let buildings = g
+                .entities
+                .iter()
+                .filter(|e| {
+                    !e.dead
+                        && e.owner == Some(g.player)
+                        && e.kind.is_building()
+                        && !e.is_foundation()
+                })
+                .count();
+            let rows = [
+                ("Game time", g.clock()),
+                ("Mission", mission.to_string()),
+                ("Age", p.age.name().to_string()),
+                (
+                    "Population",
+                    format!("{} / {}", g.population(g.player), g.pop_cap(g.player)),
+                ),
+                ("Villagers", villagers.to_string()),
+                ("Army", army.to_string()),
+                ("Buildings", buildings.to_string()),
+                (
+                    "Food / Wood",
+                    format!("{} / {}", p.amount(Res::Food), p.amount(Res::Wood)),
+                ),
+                (
+                    "Gold / Stone",
+                    format!("{} / {}", p.amount(Res::Gold), p.amount(Res::Stone)),
+                ),
+                ("Units lost", g.losses.to_string()),
+                ("Enemies slain", g.kills.to_string()),
+            ];
+            let mut ry = y + 90.0;
+            for (label, value) in rows {
+                draw_text(label, x + 36.0, ry, 17.0, gray());
+                let vw = measure_text(&value, None, 17, 1.0).width;
+                draw_text(&value, x + pw - 36.0 - vw, ry, 17.0, parchment());
+                ry += 31.0;
+            }
+
+            let back = Rect::new(x + 24.0, y + ph - 48.0, 130.0, 32.0);
+            if small_text_button(back, "< BACK", mouse, clicked) {
+                return EscapeChoice::Back;
+            }
+            EscapeChoice::None
+        }
+    }
+}
+
 pub fn draw_help() {
     let w = screen_width();
     let h = screen_height();
@@ -1156,7 +1480,7 @@ pub fn draw_help() {
         "Q / W / E / R         command-panel hotkeys",
         "A then click          attack-move with soldiers",
         "X                     stop selected units",
-        "P                     pause      M  mute      F1  this help",
+        "P                     pause      M  mute      Esc  menu      F1  this help",
         "F5 / F9               save / load game  (also Cmd/Ctrl+S / O)",
         "Esc                   cancel placement / clear selection",
         "",

@@ -50,6 +50,53 @@ pub struct Projectile {
     pub attack: f32,
     pub owner: u32,
     pub ttl: f32,
+    /// Blazing arrow (warships in the Castle Age and later): splashes on hit.
+    #[serde(default)]
+    pub fire: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Map variants
+// ---------------------------------------------------------------------------
+
+/// Skirmish map shapes, each with its own seas and fish.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum MapKind {
+    Lakes,
+    GreatLake,
+    Archipelago,
+    River,
+}
+
+impl MapKind {
+    pub const ALL: [MapKind; 4] = [
+        MapKind::Lakes,
+        MapKind::GreatLake,
+        MapKind::Archipelago,
+        MapKind::River,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MapKind::Lakes => "Twin Lakes",
+            MapKind::GreatLake => "The Great Sea",
+            MapKind::Archipelago => "Archipelago",
+            MapKind::River => "Riverlands",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            MapKind::Lakes => "Rolling grassland with small ponds full of fish.",
+            MapKind::GreatLake => "A vast central sea: rich tuna waters, open shores.",
+            MapKind::Archipelago => "Scattered islands and deep channels teeming with fish.",
+            MapKind::River => "A wide river cuts the land in two, its waters thick with shoals.",
+        }
+    }
+}
+
+fn default_map_kind() -> MapKind {
+    MapKind::Lakes
 }
 
 // ---------------------------------------------------------------------------
@@ -67,6 +114,8 @@ pub struct Game {
 
     #[serde(skip, default)]
     pub blocked: Vec<bool>,
+    #[serde(skip, default)]
+    pub water_blocked: Vec<bool>,
     #[serde(skip, default = "default_true")]
     blocked_dirty: bool,
 
@@ -91,6 +140,8 @@ pub struct Game {
     pub bases: [Vec2; 2],
     pub level_id: Option<usize>,
     pub objective: Objective,
+    #[serde(default = "default_map_kind")]
+    pub map_kind: MapKind,
 
     // Input / view state owned here so rendering can read it.
     #[serde(skip, default)]
@@ -113,6 +164,10 @@ pub struct Game {
 
 impl Game {
     pub fn new(seed: u64) -> Self {
+        Self::new_with_map(seed, MapKind::Lakes)
+    }
+
+    pub fn new_with_map(seed: u64, map_kind: MapKind) -> Self {
         let mut g = Self {
             map: GameMap::new(),
             entities: Vec::new(),
@@ -121,6 +176,7 @@ impl Game {
             next_id: 1,
             time: 0.0,
             blocked: Vec::new(),
+            water_blocked: Vec::new(),
             blocked_dirty: true,
             visible: vec![false; (MAP_W * MAP_H) as usize],
             explored: vec![false; (MAP_W * MAP_H) as usize],
@@ -136,6 +192,7 @@ impl Game {
             bases: [Vec2::ZERO; 2],
             level_id: None,
             objective: Objective::Conquest,
+            map_kind,
             placement: None,
             mouse_world: Vec2::ZERO,
             kills: 0,
@@ -234,21 +291,79 @@ impl Game {
         self.bases = [p0, p1];
 
         // Small water ponds, kept away from both bases.
-        let mut placed = 0;
-        let mut tries = 0;
-        while placed < 4 && tries < 120 {
-            tries += 1;
-            let x = rng.range(3, MAP_W - 3);
-            let y = rng.range(3, MAP_H - 3);
-            let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
-            if p.distance(p0) < 11.0 || p.distance(p1) < 11.0 {
-                continue;
+        match self.map_kind {
+            MapKind::Lakes => {
+                let mut placed = 0;
+                let mut tries = 0;
+                while placed < 4 && tries < 120 {
+                    tries += 1;
+                    let x = rng.range(3, MAP_W - 3);
+                    let y = rng.range(3, MAP_H - 3);
+                    let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                    if p.distance(p0) < 11.0 || p.distance(p1) < 11.0 {
+                        continue;
+                    }
+                    let r = rng.range(1, 3);
+                    self.paint_blob(x, y, r, Terrain::Water);
+                    let m = mirror(p);
+                    self.paint_blob(m.x as i32, m.y as i32, r, Terrain::Water);
+                    placed += 1;
+                }
             }
-            let r = rng.range(1, 3);
-            self.paint_blob(x, y, r, Terrain::Water);
-            let m = mirror(p);
-            self.paint_blob(m.x as i32, m.y as i32, r, Terrain::Water);
-            placed += 1;
+            MapKind::GreatLake => {
+                // One big central sea plus a couple of inlets.
+                let c = vec2(MAP_W as f32 / 2.0, MAP_H as f32 / 2.0);
+                self.paint_blob(c.x as i32, c.y as i32, 11, Terrain::Water);
+                self.paint_blob(c.x as i32 - 6, c.y as i32 + 8, 6, Terrain::Water);
+                self.paint_blob(c.x as i32 + 8, c.y as i32 - 5, 5, Terrain::Water);
+                let mut placed = 0;
+                let mut tries = 0;
+                while placed < 2 && tries < 80 {
+                    tries += 1;
+                    let x = rng.range(4, MAP_W - 4);
+                    let y = rng.range(4, MAP_H - 4);
+                    let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                    if p.distance(p0) < 11.0 || p.distance(p1) < 11.0 {
+                        continue;
+                    }
+                    self.paint_blob(x, y, rng.range(2, 4), Terrain::Water);
+                    placed += 1;
+                }
+            }
+            MapKind::Archipelago => {
+                for _ in 0..9 {
+                    let x = rng.range(4, MAP_W - 4);
+                    let y = rng.range(4, MAP_H - 4);
+                    let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                    if p.distance(p0) < 10.0 || p.distance(p1) < 10.0 {
+                        continue;
+                    }
+                    self.paint_blob(x, y, rng.range(3, 6), Terrain::Water);
+                }
+                // A ring of sea around the playfield edge.
+                for (x, y) in edge_tiles() {
+                    if rng.chance(0.55) {
+                        self.map.set(x, y, Terrain::Water);
+                    }
+                }
+            }
+            MapKind::River => {
+                // A wide diagonal river from one corner to the other.
+                for i in 0..=MAP_W.max(MAP_H) {
+                    let t = i as f32 / MAP_W.max(MAP_H) as f32;
+                    let x = t * MAP_W as f32;
+                    let y = (1.0 - t) * MAP_H as f32;
+                    let half = 2.5 + (t * std::f32::consts::PI).sin() * 2.5;
+                    for dy in -(half as i32)..=(half as i32) {
+                        for dx in -(half as i32)..=(half as i32) {
+                            if (dx * dx + dy * dy) as f32 <= half * half {
+                                self.map
+                                    .set(x as i32 + dx, y as i32 + dy, Terrain::Water);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Flat, clear starting areas.
@@ -281,8 +396,76 @@ impl Game {
         }
 
         self.gen_resources(&mut rng);
+        self.gen_fish(&mut rng);
         self.ensure_reachable(p0, p1);
         self.rng = rng;
+    }
+
+    /// Scatters shoals of fish over the seas. Each map variant has its own mix.
+    fn gen_fish(&mut self, rng: &mut Rng) {
+        let (small, big) = match self.map_kind {
+            MapKind::Lakes => (10, 0),
+            MapKind::GreatLake => (12, 6),
+            MapKind::Archipelago => (16, 8),
+            MapKind::River => (10, 4),
+        };
+        let mut water: Vec<(i32, i32)> = Vec::new();
+        for y in 1..MAP_H - 1 {
+            for x in 1..MAP_W - 1 {
+                if self.map.get(x, y) == Terrain::Water {
+                    water.push((x, y));
+                }
+            }
+        }
+        if water.is_empty() {
+            return;
+        }
+        let mut used: Vec<(i32, i32)> = Vec::new();
+        for (kind, count) in [(Kind::Fish, small), (Kind::Tuna, big)] {
+            for _ in 0..count {
+                for _ in 0..40 {
+                    let t = water[rng.range(0, water.len() as i32) as usize];
+                    // Keep shoals apart from each other.
+                    if used.iter().any(|u| {
+                        (u.0 - t.0).abs() + (u.1 - t.1).abs() < 3
+                    }) {
+                        continue;
+                    }
+                    if self.resource_spot_ok_water(t) {
+                        used.push(t);
+                        self.spawn_resource(
+                            kind,
+                            vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Like `resource_spot_ok` but for a water tile.
+    fn resource_spot_ok_water(&self, t: (i32, i32)) -> bool {
+        if !self.map.in_bounds(t.0, t.1) || self.map.get(t.0, t.1) != Terrain::Water {
+            return false;
+        }
+        for b in self.bases {
+            if vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5).distance(b) < 4.2 {
+                return false;
+            }
+        }
+        let p = vec2(t.0 as f32, t.1 as f32);
+        for e in &self.entities {
+            if e.dead {
+                continue;
+            }
+            let min = e.footprint_min();
+            let max = e.footprint_max();
+            if p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y {
+                return false;
+            }
+        }
+        true
     }
 
     fn gen_resources(&mut self, rng: &mut Rng) {
@@ -410,16 +593,25 @@ impl Game {
     }
 
     fn nearest_walkable_tile(&self, p: Vec2) -> Option<(i32, i32)> {
+        self.nearest_tile_on(&self.blocked, p)
+    }
+
+    /// Nearest water tile for ships.
+    fn nearest_water_tile(&self, p: Vec2) -> Option<(i32, i32)> {
+        self.nearest_tile_on(&self.water_blocked, p)
+    }
+
+    fn nearest_tile_on(&self, grid: &[bool], p: Vec2) -> Option<(i32, i32)> {
         let t = (
             (p.x.floor() as i32).clamp(0, MAP_W - 1),
             (p.y.floor() as i32).clamp(0, MAP_H - 1),
         );
-        if self.map.walkable(&self.blocked, t.0, t.1) {
+        if self.map.walkable(grid, t.0, t.1) {
             return Some(t);
         }
         for r in 1..12 {
             if let Some(g) = self.map.nearest_walkable_around(
-                &self.blocked,
+                grid,
                 (t.0 - r, t.1 - r),
                 (t.0 + r + 1, t.1 + r + 1),
                 p,
@@ -813,40 +1005,60 @@ impl Game {
     }
 
     /// Sets a path to a walkable goal tile, escaping the unit's tile if it is
-    /// standing inside a building footprint.
+    /// standing inside a building footprint. Ships path on water instead.
     fn set_path_to_tile(&mut self, i: usize, gt: (i32, i32)) -> bool {
+        let naval = self.entities[i].kind.is_naval();
         let pos = self.entities[i].pos;
         let raw = (pos.x.floor() as i32, pos.y.floor() as i32);
-        let start_walkable = self.map.walkable(&self.blocked, raw.0, raw.1);
-        let st = if start_walkable {
-            raw
-        } else {
-            match self.nearest_walkable_tile(pos) {
-                Some(t) => t,
-                None => return false,
-            }
+        let found = {
+            let grid: &[bool] = if naval {
+                &self.water_blocked
+            } else {
+                &self.blocked
+            };
+            let start_walkable = self.map.walkable(grid, raw.0, raw.1);
+            let st = if start_walkable {
+                raw
+            } else {
+                match self.nearest_tile_on(grid, pos) {
+                    Some(t) => t,
+                    None => return false,
+                }
+            };
+            self.map.find_path(grid, st, gt).map(|mut path| {
+                if !start_walkable {
+                    path.insert(0, vec2(st.0 as f32 + 0.5, st.1 as f32 + 0.5));
+                }
+                path
+            })
         };
-        if let Some(mut path) = self.map.find_path(&self.blocked, st, gt) {
-            if !start_walkable {
-                path.insert(0, vec2(st.0 as f32 + 0.5, st.1 as f32 + 0.5));
+        match found {
+            Some(path) => {
+                self.entities[i].path = path;
+                self.entities[i].path_i = 0;
+                true
             }
-            self.entities[i].path = path;
-            self.entities[i].path_i = 0;
-            true
-        } else {
-            false
+            None => false,
         }
     }
 
     fn path_unit_to_point(&mut self, i: usize, dest: Vec2) -> bool {
+        let naval = self.entities[i].kind.is_naval();
         let mut gt = (
             (dest.x.floor() as i32).clamp(0, MAP_W - 1),
             (dest.y.floor() as i32).clamp(0, MAP_H - 1),
         );
-        if !self.map.walkable(&self.blocked, gt.0, gt.1) {
-            match self.nearest_walkable_tile(dest) {
-                Some(t) => gt = t,
-                None => return false,
+        {
+            let grid: &[bool] = if naval {
+                &self.water_blocked
+            } else {
+                &self.blocked
+            };
+            if !self.map.walkable(grid, gt.0, gt.1) {
+                match self.nearest_tile_on(grid, dest) {
+                    Some(t) => gt = t,
+                    None => return false,
+                }
             }
         }
         self.set_path_to_tile(i, gt)
@@ -856,6 +1068,7 @@ impl Game {
         let Some(t) = self.entity(tid) else {
             return false;
         };
+        let naval = self.entities[i].kind.is_naval();
         let actor = self.entities[i].pos;
         if t.dist_to(actor) <= 1.5 {
             self.entities[i].path.clear();
@@ -866,10 +1079,16 @@ impl Game {
         let max = t.footprint_max();
         let min_t = (min.x.floor() as i32, min.y.floor() as i32);
         let max_t = (max.x.ceil() as i32, max.y.ceil() as i32);
-        let Some(goal) = self
-            .map
-            .nearest_walkable_around(&self.blocked, min_t, max_t, actor)
-        else {
+        let goal = {
+            let grid: &[bool] = if naval {
+                &self.water_blocked
+            } else {
+                &self.blocked
+            };
+            self.map
+                .nearest_walkable_around(grid, min_t, max_t, actor)
+        };
+        let Some(goal) = goal else {
             return false;
         };
         self.set_path_to_tile(i, goal)
@@ -953,11 +1172,20 @@ impl Game {
             self.entities[i].path_i = 0;
             if self.entities[i].cooldown <= 0.0 {
                 self.entities[i].cooldown = s.interval;
-                let atk = self.entities[i].atk;
                 let owner = self.entities[i].owner.unwrap_or(0);
+                let age = self.players[owner as usize].age.idx();
+                // Ships improve with the ages: fire arrows from Castle,
+                // heavier arrows against buildings from Imperial.
+                let mut atk = self.entities[i].atk;
+                let fire = self.entities[i].kind == Kind::WarShip && age >= 2;
+                if self.entities[i].kind == Kind::WarShip && age >= 3 {
+                    if self.entity(tid).map(|t| t.kind.is_building()).unwrap_or(false) {
+                        atk *= 1.75;
+                    }
+                }
                 let from = self.entities[i].pos;
                 if s.projectile {
-                    self.spawn_projectile(from, tid, atk, owner);
+                    self.spawn_projectile(from, tid, atk, owner, fire);
                 } else {
                     self.damage(tid, atk, owner);
                 }
@@ -1012,7 +1240,7 @@ impl Game {
         }
     }
 
-    fn spawn_projectile(&mut self, from: Vec2, target: u32, attack: f32, owner: u32) {
+    fn spawn_projectile(&mut self, from: Vec2, target: u32, attack: f32, owner: u32, fire: bool) {
         self.projectiles.push(Projectile {
             pos: from,
             target,
@@ -1020,6 +1248,7 @@ impl Game {
             attack,
             owner,
             ttl: 3.0,
+            fire,
         });
     }
 
@@ -1030,7 +1259,7 @@ impl Game {
             .filter(|e| !e.dead)
             .map(|e| (e.id, e.pos))
             .collect();
-        let mut hits: Vec<(u32, f32, u32)> = Vec::new();
+        let mut hits: Vec<(u32, f32, u32, bool)> = Vec::new();
         for p in &mut self.projectiles {
             p.ttl -= dt;
             if let Some(tp) = targets.get(&p.target) {
@@ -1038,7 +1267,7 @@ impl Game {
                 let d = to.length();
                 let step = p.speed * dt;
                 if d <= step + 0.25 {
-                    hits.push((p.target, p.attack, p.owner));
+                    hits.push((p.target, p.attack, p.owner, p.fire));
                     p.ttl = 0.0;
                 } else if d > 0.0001 {
                     p.pos += to / d * step;
@@ -1047,8 +1276,28 @@ impl Game {
                 p.ttl = 0.0;
             }
         }
-        for (t, a, o) in hits {
+        for (t, a, o, fire) in hits {
             self.damage(t, a, o);
+            if fire {
+                let tp = self.entity(t).map(|e| e.pos);
+                if let Some(tp) = tp {
+                    let splash: Vec<u32> = self
+                        .entities
+                        .iter()
+                        .filter(|e| {
+                            !e.dead
+                                && e.id != t
+                                && e.owner != Some(o)
+                                && !e.kind.is_resource()
+                                && e.pos.distance(tp) <= 1.2
+                        })
+                        .map(|e| e.id)
+                        .collect();
+                    for id in splash {
+                        self.damage(id, a * 0.5, o);
+                    }
+                }
+            }
         }
         self.projectiles.retain(|p| p.ttl > 0.0);
     }
@@ -1067,7 +1316,7 @@ impl Game {
                 let atk = self.entities[i].atk;
                 self.entities[i].cooldown = s.interval;
                 if s.projectile {
-                    self.spawn_projectile(pos, t, atk, owner);
+                    self.spawn_projectile(pos, t, atk, owner, false);
                 } else {
                     self.damage(t, atk, owner);
                 }
@@ -1092,7 +1341,12 @@ impl Game {
             return;
         };
         let (node_pos, node_ok) = match self.entity(tid) {
-            Some(n) => (n.pos, n.kind.is_resource() && n.amount > 0),
+            Some(n) => {
+                let fits = n.kind.is_resource()
+                    && n.amount > 0
+                    && n.kind.is_fish() == self.entities[i].kind.is_naval();
+                (n.pos, fits)
+            }
             None => (Vec2::ZERO, false),
         };
         if !node_ok {
@@ -1150,6 +1404,7 @@ impl Game {
     fn retarget_gather_excluding(&mut self, i: usize, exclude: Option<u32>) {
         let res = self.entities[i].carry_res;
         let pos = self.entities[i].pos;
+        let naval = self.entities[i].kind.is_naval();
         let mut candidates: Vec<(u32, f32)> = self
             .entities
             .iter()
@@ -1158,6 +1413,7 @@ impl Game {
                     && e.kind.is_resource()
                     && e.amount > 0
                     && Some(e.id) != exclude
+                    && e.kind.is_fish() == naval
                     && res.map_or(true, |r| e.kind.resource() == Some(r))
             })
             .map(|e| (e.id, e.pos.distance_squared(pos)))
@@ -1190,7 +1446,7 @@ impl Game {
             .map(|e| e.id)
     }
 
-    fn nearest_dropoff(&self, owner: u32, pos: Vec2) -> Option<u32> {
+    fn nearest_dropoff(&self, owner: u32, pos: Vec2, naval: bool) -> Option<u32> {
         self.entities
             .iter()
             .filter(|e| {
@@ -1198,10 +1454,25 @@ impl Game {
                     && e.owner == Some(owner)
                     && e.is_complete_building()
                     && stats(e.kind).dropoff
+                    && (!naval || self.touches_water(e))
             })
             .map(|e| (e.id, e.pos.distance_squared(pos)))
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
             .map(|(id, _)| id)
+    }
+
+    /// True when a building's footprint borders water, so boats can dock there.
+    fn touches_water(&self, e: &Entity) -> bool {
+        let min = e.footprint_min();
+        let max = e.footprint_max();
+        for y in min.y.floor() as i32 - 1..=max.y.ceil() as i32 {
+            for x in min.x.floor() as i32 - 1..=max.x.ceil() as i32 {
+                if self.map.get(x, y) == Terrain::Water {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn update_return(&mut self, i: usize, dt: f32) {
@@ -1211,9 +1482,14 @@ impl Game {
         }
         let owner = self.entities[i].owner.unwrap_or(0);
         let pos = self.entities[i].pos;
-        let Some(drop) = self.nearest_dropoff(owner, pos) else {
+        let naval = self.entities[i].kind.is_naval();
+        let Some(drop) = self.nearest_dropoff(owner, pos, naval) else {
             if owner == self.player {
-                self.notify("No Town Center to drop off resources!");
+                self.notify(if naval {
+                    "No Dock to drop off fish!"
+                } else {
+                    "No Town Center to drop off resources!"
+                });
             }
             self.set_idle(i);
             return;
@@ -1320,7 +1596,7 @@ impl Game {
             }
         }
         for (kind, owner, bi) in spawns {
-            let pos = self.spawn_spot_near_building(bi);
+            let pos = self.spawn_spot_near_building(bi, kind);
             let rally = self.entities[bi].rally;
             let id = self.spawn_unit(kind, owner, pos);
             // A rally point on a resource sends new villagers straight to work.
@@ -1346,7 +1622,7 @@ impl Game {
         }
     }
 
-    fn spawn_spot_near_building(&mut self, bi: usize) -> Vec2 {
+    fn spawn_spot_near_building(&mut self, bi: usize, kind: Kind) -> Vec2 {
         let center = self.entities[bi].pos;
         let rally = self.entities[bi].rally;
         let dir = {
@@ -1357,15 +1633,26 @@ impl Game {
                 vec2(1.0, 0.0)
             }
         };
+        let naval = kind.is_naval();
         for k in 0..80 {
             let radius = 1.6 + k as f32 * 0.06;
             let p = center + dir * radius + self.rng.in_circle(1.2);
             let t = (p.x.floor() as i32, p.y.floor() as i32);
-            if self.map.walkable(&self.blocked, t.0, t.1) {
+            let grid: &[bool] = if naval {
+                &self.water_blocked
+            } else {
+                &self.blocked
+            };
+            if self.map.walkable(grid, t.0, t.1) {
                 return vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5);
             }
         }
-        match self.nearest_walkable_tile(center) {
+        let fallback = if naval {
+            self.nearest_water_tile(center)
+        } else {
+            self.nearest_walkable_tile(center)
+        };
+        match fallback {
             Some(t) => vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5),
             None => center,
         }
@@ -1378,7 +1665,8 @@ impl Game {
         };
         let allowed = match bkind {
             Kind::TownCenter => kind == Kind::Villager,
-            Kind::Barracks => kind.is_military(),
+            Kind::Barracks => matches!(kind, Kind::Militia | Kind::Archer),
+            Kind::Dock => matches!(kind, Kind::FishingBoat | Kind::WarShip),
             _ => false,
         };
         if !allowed {
@@ -1476,7 +1764,10 @@ impl Game {
                     applied = true;
                 }
                 Command::Gather(tid) => {
-                    if stats(self.entities[i].kind).gather {
+                    let naval = self.entities[i].kind.is_naval();
+                    let fish = self.entity(tid).map(|t| t.kind.is_fish()).unwrap_or(false);
+                    // Fishing boats only work the water; villagers only the land.
+                    if stats(self.entities[i].kind).gather && naval == fish {
                         self.entities[i].task = Task::gather(tid);
                         self.path_unit_to_entity(i, tid);
                         applied = true;
@@ -1737,6 +2028,11 @@ impl Game {
 
     pub fn can_place(&self, kind: Kind, tile: (i32, i32)) -> bool {
         let (w, h) = stats(kind).foot;
+        // Docks straddle the shoreline: their footprint may cover water, but
+        // they need water for the boats and reachable land for the builders.
+        let shoreline = kind == Kind::Dock;
+        let mut has_water = false;
+        let mut has_land = false;
         for dy in 0..h {
             for dx in 0..w {
                 let x = tile.0 + dx;
@@ -1744,13 +2040,25 @@ impl Game {
                 if !self.map.in_bounds(x, y) {
                     return false;
                 }
+                let idx = (y * MAP_W + x) as usize;
                 if self.map.get(x, y) == Terrain::Water {
-                    return false;
-                }
-                if self.blocked[(y * MAP_W + x) as usize] {
-                    return false;
+                    if !shoreline {
+                        return false;
+                    }
+                    has_water = true;
+                    if self.water_blocked[idx] {
+                        return false;
+                    }
+                } else {
+                    has_land = true;
+                    if self.blocked[idx] {
+                        return false;
+                    }
                 }
             }
+        }
+        if shoreline && (!has_water || !has_land) {
+            return false;
         }
         true
     }
@@ -1794,10 +2102,19 @@ impl Game {
                 continue;
             };
             let p = self.entities[i].pos;
-            if let Some(goal) =
+            let naval = self.entities[i].kind.is_naval();
+            let goal = if naval {
+                self.map.nearest_walkable_around(
+                    &self.water_blocked,
+                    tile,
+                    (tile.0 + w, tile.1 + h),
+                    p,
+                )
+            } else {
                 self.map
                     .nearest_walkable_around(&self.blocked, tile, (tile.0 + w, tile.1 + h), p)
-            {
+            };
+            if let Some(goal) = goal {
                 let dest = vec2(goal.0 as f32 + 0.5, goal.1 as f32 + 0.5);
                 self.entities[i].task = Task::moving(dest);
                 self.path_unit_to_point(i, dest);
@@ -1833,17 +2150,27 @@ impl Game {
     fn separate_units(&mut self) {
         let n = self.entities.len();
         for a in 0..n {
-            let (pa, ra, ua) = {
+            let (pa, ra, ua, ka) = {
                 let e = &self.entities[a];
-                (e.pos, stats(e.kind).radius, e.kind.is_unit() && !e.dead)
+                (
+                    e.pos,
+                    stats(e.kind).radius,
+                    e.kind.is_unit() && !e.dead,
+                    e.kind,
+                )
             };
             if !ua {
                 continue;
             }
             for b in a + 1..n {
-                let (pb, rb, ub) = {
+                let (pb, rb, ub, kb) = {
                     let e = &self.entities[b];
-                    (e.pos, stats(e.kind).radius, e.kind.is_unit() && !e.dead)
+                    (
+                        e.pos,
+                        stats(e.kind).radius,
+                        e.kind.is_unit() && !e.dead,
+                        e.kind,
+                    )
                 };
                 if !ub {
                     continue;
@@ -1856,10 +2183,10 @@ impl Game {
                     let dir = delta / dist;
                     let na = pa - dir * push;
                     let nb = pb + dir * push;
-                    if self.tile_walkable(na) {
+                    if self.tile_walkable_for(ka, na) {
                         self.entities[a].pos = na;
                     }
-                    if self.tile_walkable(nb) {
+                    if self.tile_walkable_for(kb, nb) {
                         self.entities[b].pos = nb;
                     }
                 } else if dist <= 0.0001 {
@@ -1875,10 +2202,15 @@ impl Game {
         }
     }
 
-    fn tile_walkable(&self, p: Vec2) -> bool {
+    fn tile_walkable_for(&self, kind: Kind, p: Vec2) -> bool {
         let x = p.x.floor() as i32;
         let y = p.y.floor() as i32;
-        self.map.walkable(&self.blocked, x, y)
+        let grid: &[bool] = if kind.is_naval() {
+            &self.water_blocked
+        } else {
+            &self.blocked
+        };
+        self.map.walkable(grid, x, y)
     }
 
     // -----------------------------------------------------------------
@@ -1886,7 +2218,13 @@ impl Game {
     // -----------------------------------------------------------------
 
     pub fn rebuild_blocked(&mut self) {
-        let mut b = self.map.base_blocked();
+        let mut land = self.map.base_blocked();
+        let mut water: Vec<bool> = self
+            .map
+            .terrain
+            .iter()
+            .map(|t| *t != Terrain::Water)
+            .collect();
         for e in &self.entities {
             if e.dead || !e.kind.blocks() {
                 continue;
@@ -1898,12 +2236,15 @@ impl Game {
                     let x = min.x as i32 + dx;
                     let y = min.y as i32 + dy;
                     if self.map.in_bounds(x, y) {
-                        b[(y * MAP_W + x) as usize] = true;
+                        let idx = (y * MAP_W + x) as usize;
+                        land[idx] = true;
+                        water[idx] = true;
                     }
                 }
             }
         }
-        self.blocked = b;
+        self.blocked = land;
+        self.water_blocked = water;
         self.blocked_dirty = false;
     }
 
@@ -1921,6 +2262,7 @@ impl Game {
                 Kind::House => 5.0,
                 Kind::Barracks => 6.5,
                 Kind::WatchTower => 8.0,
+                Kind::Dock => 7.0,
                 _ => 6.0,
             };
             let r2 = r * r;
@@ -2314,6 +2656,160 @@ mod tests {
                 .unwrap_or(false)
         );
         assert!(g.pop_cap(0) > cap_before);
+    }
+
+    #[test]
+    fn multiple_villagers_speed_up_construction() {
+        fn progress_with(n: usize) -> f32 {
+            let mut g = Game::new(12);
+            g.players[0].resources = [1000; 4];
+            let tc = g.buildings_of(0, Kind::TownCenter)[0];
+            let tc_pos = g.entity(tc).unwrap().pos;
+            let tile = g.find_spot_near(Kind::House, tc_pos).unwrap();
+            let fid = g.place_building(Kind::House, 0, tile).unwrap();
+            let v = g.units_of(0, Kind::Villager);
+            g.issue_command(&v[..n], Command::Build(fid), 0);
+            step(&mut g, 4.0);
+            g.entity(fid).unwrap().build_progress
+        }
+        let one = progress_with(1);
+        let three = progress_with(3);
+        assert!(three > one * 1.5, "one={one} three={three}");
+    }
+
+    #[test]
+    fn map_variants_have_seas_and_fish() {
+        for (i, kind) in MapKind::ALL.iter().enumerate() {
+            let g = Game::new_with_map(7 + i as u64, *kind);
+            let water = g
+                .map
+                .terrain
+                .iter()
+                .filter(|t| **t == Terrain::Water)
+                .count();
+            assert!(water > 20, "{:?} has barely any water", kind);
+            let fish = g
+                .entities
+                .iter()
+                .filter(|e| e.kind.is_fish() && !e.dead)
+                .count();
+            assert!(fish > 0, "{:?} has no fish", kind);
+        }
+        // The archipelago and great sea should be richer in fish than the lakes.
+        let lakes = Game::new_with_map(3, MapKind::Lakes);
+        let arch = Game::new_with_map(3, MapKind::Archipelago);
+        let count = |g: &Game| g.entities.iter().filter(|e| e.kind.is_fish()).count();
+        assert!(count(&arch) > count(&lakes));
+    }
+
+    #[test]
+    fn fishing_boat_gathers_fish_and_deposits() {
+        let mut g = Game::new(5);
+        g.players[0].resources = [0; 4];
+        // Carve a sea next to the player's base.
+        let c = g.bases[0] + vec2(10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        for y in y0..y0 + 7 {
+            for x in x0..x0 + 7 {
+                g.map.set(x, y, Terrain::Water);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= x0 as f32 && p.x < (x0 + 7) as f32
+                && p.y >= y0 as f32 && p.y < (y0 + 7) as f32)
+        });
+        g.rebuild_blocked();
+        let fish = g.spawn_resource(Kind::Fish, vec2(x0 as f32 + 4.5, y0 as f32 + 4.5));
+        // Dock straddling the west shore.
+        let dock = g.spawn_building(Kind::Dock, 0, (x0 - 2, y0 + 2), true);
+        g.rebuild_blocked();
+        let boat = g.spawn_unit(Kind::FishingBoat, 0, vec2(x0 as f32 + 1.5, y0 as f32 + 3.5));
+        g.issue_command(&[boat], Command::Gather(fish), 0);
+        step(&mut g, 20.0);
+        assert!(
+            g.players[0].resources[0] > 0,
+            "fishing boat never delivered food"
+        );
+        assert!(g.entity(dock).is_some());
+    }
+
+    #[test]
+    fn ships_stay_on_water() {
+        let mut g = Game::new(8);
+        let c = g.bases[0] + vec2(10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        for y in y0..y0 + 6 {
+            for x in x0..x0 + 6 {
+                g.map.set(x, y, Terrain::Water);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= x0 as f32 && p.x < (x0 + 6) as f32
+                && p.y >= y0 as f32 && p.y < (y0 + 6) as f32)
+        });
+        g.rebuild_blocked();
+        let boat = g.spawn_unit(Kind::WarShip, 0, vec2(x0 as f32 + 2.5, y0 as f32 + 2.5));
+        // Try to sail to dry land.
+        g.issue_command(&[boat], Command::Move(vec2(x0 as f32 + 20.0, y0 as f32 + 3.0)), 0);
+        step(&mut g, 10.0);
+        let p = g.entity(boat).unwrap().pos;
+        assert_eq!(
+            g.map.get(p.floor().x as i32, p.floor().y as i32),
+            Terrain::Water,
+            "ship left the water at {p:?}"
+        );
+    }
+
+    #[test]
+    fn warship_shoots_enemies() {
+        let mut g = Game::new(17);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let ship = g.spawn_unit(Kind::WarShip, 0, p);
+        let victim = g.spawn_unit(Kind::Villager, 1, p + vec2(3.0, 0.0));
+        g.issue_command(&[ship], Command::Attack(victim), 0);
+        step(&mut g, 20.0);
+        assert!(g.entity(victim).is_none(), "warship failed to sink the villager");
+    }
+
+    #[test]
+    fn dock_trains_ships() {
+        let mut g = Game::new(6);
+        g.players[0].resources = [1000; 4];
+        // A little sea next to the player's base.
+        let c = g.bases[0] + vec2(10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        for y in y0..y0 + 6 {
+            for x in x0..x0 + 6 {
+                g.map.set(x, y, Terrain::Water);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= x0 as f32 && p.x < (x0 + 6) as f32
+                && p.y >= y0 as f32 && p.y < (y0 + 6) as f32)
+        });
+        g.rebuild_blocked();
+        let dock = g.spawn_building(Kind::Dock, 0, (x0 - 2, y0 + 1), true);
+        g.rebuild_blocked();
+        assert!(g.train(dock, Kind::FishingBoat));
+        assert!(g.train(dock, Kind::WarShip));
+        assert!(!g.train(dock, Kind::Villager));
+        step(&mut g, 40.0);
+        let boats = g.units_of(0, Kind::FishingBoat);
+        let ships = g.units_of(0, Kind::WarShip);
+        assert_eq!(boats.len(), 1);
+        assert_eq!(ships.len(), 1);
+        for id in boats.iter().chain(ships.iter()) {
+            let p = g.entity(*id).unwrap().pos;
+            assert_eq!(
+                g.map.get(p.floor().x as i32, p.floor().y as i32),
+                Terrain::Water,
+                "ship spawned on land"
+            );
+        }
     }
 
     #[test]

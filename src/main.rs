@@ -17,13 +17,17 @@ use entity::Kind;
 use game::{Command, Game, Outcome, SaveEntry};
 use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
 use sfx::{Sfx, SfxEvent};
-use ui::{LevelChoice, MenuChoice, OutcomeChoice, SavesChoice, UiAction};
+use ui::{
+    EscapeChoice, EscapeView, LevelChoice, MapChoice, MenuChoice, OutcomeChoice, SavesChoice,
+    UiAction,
+};
 use util::{Camera, MAP_H, MAP_W};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Menu,
     Levels,
+    Maps,
     Saves,
     Playing,
 }
@@ -63,6 +67,7 @@ async fn main() {
         match screen_env.as_deref() {
             Some("menu") => Screen::Menu,
             Some("levels") => Screen::Levels,
+            Some("maps") => Screen::Maps,
             Some("saves") => Screen::Saves,
             _ => Screen::Playing,
         }
@@ -74,6 +79,12 @@ async fn main() {
     }
     let mut progress = CampaignProgress::load(PROGRESS_FILE);
     let mut help = false;
+    let mut escape: Option<EscapeView> = match screen_env.as_deref() {
+        Some("escape") => Some(EscapeView::Main),
+        Some("loadgame") => Some(EscapeView::Saves),
+        Some("stats") => Some(EscapeView::Stats),
+        _ => None,
+    };
     let mut drag_start: Option<Vec2> = None;
     let mut attack_move = false;
     let mut last_click: Option<(f64, Vec2, u32)> = None;
@@ -94,12 +105,7 @@ async fn main() {
                 }
                 MenuChoice::Skirmish => {
                     sfx.play(SfxEvent::Click);
-                    game = Game::new(random_seed());
-                    cam = Camera::new();
-                    cam.center = game.bases[0];
-                    drag_start = None;
-                    attack_move = false;
-                    screen = Screen::Playing;
+                    screen = Screen::Maps;
                 }
                 MenuChoice::LoadGame => {
                     sfx.play(SfxEvent::Click);
@@ -154,6 +160,23 @@ async fn main() {
                 }
                 LevelChoice::None => {}
             }
+        } else if screen == Screen::Maps {
+            match ui::draw_map_select() {
+                MapChoice::Start(kind) => {
+                    sfx.play(SfxEvent::Click);
+                    game = Game::new_with_map(random_seed(), kind);
+                    cam = Camera::new();
+                    cam.center = game.bases[0];
+                    drag_start = None;
+                    attack_move = false;
+                    screen = Screen::Playing;
+                }
+                MapChoice::Back => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Menu;
+                }
+                MapChoice::None => {}
+            }
         } else {
             if is_key_pressed(KeyCode::M) {
                 let muted = sfx.toggle_mute();
@@ -192,39 +215,56 @@ async fn main() {
             }
             if is_key_pressed(KeyCode::F1) {
                 help = !help;
-            } else if help && is_key_pressed(KeyCode::Escape) {
-                help = false;
+            } else if is_key_pressed(KeyCode::Escape) {
+                if help {
+                    help = false;
+                } else if let Some(view) = escape {
+                    escape = if view == EscapeView::Main {
+                        None
+                    } else {
+                        Some(EscapeView::Main)
+                    };
+                } else if game.placement.is_some() {
+                    game.placement = None;
+                } else if attack_move {
+                    attack_move = false;
+                } else if game.outcome.is_none() {
+                    saves = Game::list_saves();
+                    escape = Some(EscapeView::Main);
+                }
             }
 
             if !help {
-                pan_camera(&mut cam, dt, mouse);
-                zoom_camera(&mut cam, mouse);
-                // Hold Space and drag to pan the map, hand-tool style.
-                if is_key_down(KeyCode::Space) && is_mouse_button_down(MouseButton::Left) {
-                    cam.center -= Camera::un_iso((mouse - last_mouse) / cam.zoom);
-                    drag_start = None;
-                }
-                cam.clamp();
-                game.mouse_world = cam.screen_to_world(mouse);
-
-                if is_key_pressed(KeyCode::P) {
-                    game.paused = !game.paused;
-                }
-                if !game.paused && game.outcome.is_none() {
-                    let steps = game.speed.round().max(1.0) as i32;
-                    for _ in 0..steps {
-                        game.update(dt);
+                if escape.is_none() {
+                    pan_camera(&mut cam, dt, mouse);
+                    zoom_camera(&mut cam, mouse);
+                    // Hold Space and drag to pan the map, hand-tool style.
+                    if is_key_down(KeyCode::Space) && is_mouse_button_down(MouseButton::Left) {
+                        cam.center -= Camera::un_iso((mouse - last_mouse) / cam.zoom);
+                        drag_start = None;
                     }
-                    handle_game_input(
-                        &mut game,
-                        &cam,
-                        mouse,
-                        &mut drag_start,
-                        &mut attack_move,
-                        &mut last_click,
-                    );
-                    handle_hotkeys(&mut game, &mut cam, &mut attack_move);
-                    handle_control_groups(&mut game, &mut cam, &mut last_group_tap);
+                    cam.clamp();
+                    game.mouse_world = cam.screen_to_world(mouse);
+
+                    if is_key_pressed(KeyCode::P) {
+                        game.paused = !game.paused;
+                    }
+                    if !game.paused && game.outcome.is_none() {
+                        let steps = game.speed.round().max(1.0) as i32;
+                        for _ in 0..steps {
+                            game.update(dt);
+                        }
+                        handle_game_input(
+                            &mut game,
+                            &cam,
+                            mouse,
+                            &mut drag_start,
+                            &mut attack_move,
+                            &mut last_click,
+                        );
+                        handle_hotkeys(&mut game, &mut cam, &mut attack_move);
+                        handle_control_groups(&mut game, &mut cam, &mut last_group_tap);
+                    }
                 }
             }
 
@@ -252,11 +292,51 @@ async fn main() {
                 }
                 if game.outcome.is_none() {
                     for a in actions {
-                        apply_ui(a, &mut game, &mut cam);
+                        match a {
+                            UiAction::Menu => {
+                                saves = Game::list_saves();
+                                escape = Some(EscapeView::Main);
+                            }
+                            other => apply_ui(other, &mut game, &mut cam),
+                        }
                     }
                 }
-                if game.paused {
+                if game.paused && escape.is_none() {
                     ui::draw_paused();
+                }
+                if let Some(view) = escape {
+                    match ui::draw_escape_menu(&game, &saves, view) {
+                        EscapeChoice::Resume => escape = None,
+                        EscapeChoice::OpenSaves => escape = Some(EscapeView::Saves),
+                        EscapeChoice::OpenStats => escape = Some(EscapeView::Stats),
+                        EscapeChoice::Back => escape = Some(EscapeView::Main),
+                        EscapeChoice::MainMenu => {
+                            sfx.play(SfxEvent::Click);
+                            escape = None;
+                            screen = Screen::Menu;
+                        }
+                        EscapeChoice::Load(i) => {
+                            if let Some(entry) = saves.get(i) {
+                                match Game::load_from_file(&entry.path) {
+                                    Ok(mut loaded) => {
+                                        sfx.play(SfxEvent::Click);
+                                        loaded.notify("Game loaded");
+                                        cam = Camera::new();
+                                        cam.center = loaded
+                                            .selection_center()
+                                            .unwrap_or(loaded.bases[0]);
+                                        cam.clamp();
+                                        game = loaded;
+                                        drag_start = None;
+                                        attack_move = false;
+                                        escape = None;
+                                    }
+                                    Err(e) => game.notify(format!("Load failed: {e}")),
+                                }
+                            }
+                        }
+                        EscapeChoice::None => {}
+                    }
                 }
                 if game.outcome.is_some() {
                     if game.outcome == Some(Outcome::Victory) {
@@ -394,16 +474,6 @@ fn handle_game_input(
     let over_ui = ui::mouse_over_ui(mouse);
     let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
     let space_held = is_key_down(KeyCode::Space);
-
-    if is_key_pressed(KeyCode::Escape) {
-        if game.placement.is_some() {
-            game.placement = None;
-        } else if *attack_move {
-            *attack_move = false;
-        } else {
-            game.selected.clear();
-        }
-    }
 
     // Placement mode.
     if let Some(kind) = game.placement {
@@ -581,6 +651,9 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::R) {
                 game.placement = Some(Kind::WatchTower);
             }
+            if is_key_pressed(KeyCode::T) {
+                game.placement = Some(Kind::Dock);
+            }
         }
         Kind::TownCenter => {
             if is_key_pressed(KeyCode::Q) {
@@ -603,6 +676,18 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
                     game.train(b, Kind::Archer);
+                }
+            }
+        }
+        Kind::Dock => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
+                    game.train(b, Kind::FishingBoat);
+                }
+            }
+            if is_key_pressed(KeyCode::W) {
+                if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
+                    game.train(b, Kind::WarShip);
                 }
             }
         }
@@ -677,7 +762,10 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                         .map(|e| {
                             e.owner == Some(0)
                                 && e.is_complete_building()
-                                && matches!(e.kind, Kind::TownCenter | Kind::Barracks)
+                                && matches!(
+                                    e.kind,
+                                    Kind::TownCenter | Kind::Barracks | Kind::Dock
+                                )
                         })
                         .unwrap_or(false)
                 })
@@ -698,6 +786,9 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
         }
         UiAction::Speed(s) => game.speed = s,
         UiAction::Pause => game.paused = !game.paused,
+        // The menu needs to touch app-level state (saves, overlay view), so
+        // it is handled by the caller instead.
+        UiAction::Menu => {}
         UiAction::JumpCamera(p) => {
             cam.center = p;
             cam.clamp();

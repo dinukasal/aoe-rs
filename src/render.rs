@@ -129,6 +129,10 @@ fn draw_entities(g: &Game, cam: &IsoCamera) {
 }
 
 fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
+    if e.kind.is_naval() {
+        draw_boat(g, cam, e);
+        return;
+    }
     let s = cam.world_to_screen(e.pos);
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
@@ -303,6 +307,145 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, s, z, selected, 31.0 * z);
 }
 
+fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let s = cam.world_to_screen(e.pos);
+    let z = cam.zoom;
+    let owner = e.owner.unwrap_or(0);
+    let col = player_color(owner);
+    let selected = g.selected.contains(&e.id);
+    let warship = e.kind == Kind::WarShip;
+    let scale = if warship { 1.25 } else { 0.95 };
+    // Gentle bobbing on the waves.
+    let bob = (e.anim * 2.2 + e.id as f32).sin() * 1.2 * z;
+    let c = vec2(s.x, s.y + bob);
+
+    // Wake / shadow.
+    draw_ellipse_fill(
+        vec2(s.x, s.y + 3.0 * z),
+        16.0 * z * scale,
+        6.0 * z,
+        Color::new(0.0, 0.0, 0.0, 0.22),
+    );
+    if selected {
+        draw_ellipse_ring(vec2(s.x, s.y), 20.0 * z * scale, 9.0 * z, 2.0, gold());
+    }
+
+    // Hull.
+    let hl = 14.0 * z * scale;
+    let hh = 5.0 * z * scale;
+    fill_poly(
+        &[
+            vec2(c.x - hl, c.y),
+            vec2(c.x - hl * 0.55, c.y - hh),
+            vec2(c.x + hl * 0.7, c.y - hh),
+            vec2(c.x + hl, c.y + 1.0 * z),
+            vec2(c.x + hl * 0.6, c.y + hh),
+            vec2(c.x - hl * 0.6, c.y + hh),
+        ],
+        Color::new(0.42, 0.28, 0.16, 1.0),
+    );
+    // Deck.
+    fill_poly(
+        &[
+            vec2(c.x - hl * 0.7, c.y - hh * 0.45),
+            vec2(c.x + hl * 0.6, c.y - hh * 0.45),
+            vec2(c.x + hl * 0.5, c.y + hh * 0.35),
+            vec2(c.x - hl * 0.6, c.y + hh * 0.35),
+        ],
+        Color::new(0.60, 0.44, 0.26, 1.0),
+    );
+    // Stripe in the owner's colours.
+    draw_line(
+        c.x - hl * 0.75,
+        c.y + hh * 0.8,
+        c.x + hl * 0.7,
+        c.y + hh * 0.8,
+        2.0 * z,
+        col,
+    );
+
+    // Mast and sail.
+    let mast_h = if warship { 22.0 } else { 15.0 };
+    draw_line(
+        c.x,
+        c.y - hh * 0.3,
+        c.x,
+        c.y - mast_h * z,
+        1.6 * z,
+        Color::new(0.30, 0.22, 0.12, 1.0),
+    );
+    fill_poly(
+        &[
+            vec2(c.x + 1.0 * z, c.y - mast_h * z + 1.0 * z),
+            vec2(c.x + 11.0 * z * scale, c.y - mast_h * z + 7.0 * z),
+            vec2(c.x + 1.0 * z, c.y - 6.0 * z),
+        ],
+        Color::new(0.88, 0.84, 0.72, 1.0),
+    );
+    fill_poly(
+        &[
+            vec2(c.x + 2.0 * z, c.y - mast_h * z + 2.0 * z),
+            vec2(c.x + 9.0 * z * scale, c.y - mast_h * z + 6.5 * z),
+            vec2(c.x + 2.0 * z, c.y - 7.0 * z),
+        ],
+        shade(col, 1.05),
+    );
+
+    if warship {
+        // A little archer platform and a shield at the prow.
+        draw_rectangle(
+            c.x - hl * 0.5,
+            c.y - hh - 5.0 * z,
+            6.0 * z,
+            4.0 * z,
+            Color::new(0.50, 0.36, 0.20, 1.0),
+        );
+        draw_circle(c.x + hl * 0.55, c.y - hh * 0.2, 3.5 * z, shade(col, 0.9));
+        draw_circle_lines(c.x + hl * 0.55, c.y - hh * 0.2, 3.5 * z, 1.0, gold());
+        // Oars.
+        for k in 0..3 {
+            let ox = c.x - 6.0 * z + k as f32 * 6.0 * z;
+            draw_line(
+                ox,
+                c.y + hh * 0.4,
+                ox - 3.0 * z,
+                c.y + hh * 1.6,
+                1.0 * z,
+                Color::new(0.35, 0.26, 0.15, 1.0),
+            );
+        }
+    } else {
+        // Fishing net trailing behind the boat.
+        draw_line(
+            c.x - hl,
+            c.y + hh * 0.3,
+            c.x - hl - 7.0 * z,
+            c.y + hh * 1.4,
+            1.0 * z,
+            Color::new(0.75, 0.72, 0.6, 0.8),
+        );
+        draw_line(
+            c.x - hl,
+            c.y - hh * 0.2,
+            c.x - hl - 6.0 * z,
+            c.y + hh * 1.2,
+            1.0 * z,
+            Color::new(0.75, 0.72, 0.6, 0.8),
+        );
+    }
+
+    // Carrying indicator.
+    if e.carry > 0 {
+        if let Some(res) = e.carry_res {
+            let p = vec2(c.x - 6.0 * z, c.y - hh - 4.0 * z);
+            draw_circle(p.x, p.y, 3.2 * z, res.color());
+            draw_circle_lines(p.x, p.y, 3.2 * z, 0.8, Color::new(0.0, 0.0, 0.0, 0.5));
+        }
+    }
+
+    draw_hp_bar(e, s, z, selected, 34.0 * z);
+}
+
 fn draw_hp_bar(e: &Entity, s: Vec2, z: f32, selected: bool, height: f32) {
     if !selected && e.hp >= e.max_hp {
         return;
@@ -466,6 +609,37 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                 Color::new(0.56, 0.56, 0.54, 1.0),
             );
         }
+        Kind::Fish | Kind::Tuna => {
+            let big = e.kind == Kind::Tuna;
+            let body = if big {
+                Color::new(0.28, 0.42, 0.62, 1.0)
+            } else {
+                Color::new(0.62, 0.78, 0.86, 1.0)
+            };
+            let scale = if big { 1.35 } else { 1.0 };
+            // A little school: three fish swimming around the shoal.
+            for k in 0..3 {
+                let ph = g.time * (1.4 + k as f32 * 0.3) + e.id as f32 + k as f32 * 2.1;
+                let cx = s.x + ph.cos() * 7.0 * z;
+                let cy = s.y - 4.0 * z + ph.sin() * 3.0 * z;
+                let dir = if ph.sin() >= 0.0 { 1.0 } else { -1.0 };
+                let l = 5.0 * z * scale;
+                draw_ellipse_fill(
+                    vec2(cx, cy),
+                    l,
+                    l * 0.45,
+                    Color::new(body.r, body.g, body.b, 0.9),
+                );
+                fill_poly(
+                    &[
+                        vec2(cx - dir * l, cy),
+                        vec2(cx - dir * l * 1.8, cy - l * 0.6),
+                        vec2(cx - dir * l * 1.8, cy + l * 0.6),
+                    ],
+                    Color::new(body.r * 0.8, body.g * 0.8, body.b * 0.8, 0.9),
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -490,6 +664,10 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         draw_foundation(g, cam, e);
         return;
     }
+    if e.kind == Kind::Dock {
+        draw_dock(g, cam, e);
+        return;
+    }
     let z = cam.zoom;
     let selected = g.selected.contains(&e.id);
     let owner = e.owner.unwrap_or(0);
@@ -499,15 +677,16 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => (20.0, 16.0),
         Kind::Barracks => (28.0, 20.0),
         Kind::TownCenter => (42.0, 26.0),
-        Kind::WatchTower => (38.0, 14.0),
+        Kind::WatchTower => (82.0, 16.0),
         _ => (20.0, 14.0),
     };
     let wall_h = wall_h * z;
     let roof_h = roof_h * z;
 
-    // Ground plinth.
+    // Ground plinth. Watch towers sit on a slimmer base so they read as
+    // tall and narrow rather than wide and bulky.
     fill_poly(&c, Color::new(0.30, 0.26, 0.20, 1.0));
-    let inset = 0.12;
+    let inset = if e.kind == Kind::WatchTower { 0.30 } else { 0.12 };
     let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
     let inset_pts: Vec<Vec2> = c.iter().map(|p| *p + (center - *p) * inset).collect();
     fill_poly(&inset_pts, Color::new(0.42, 0.38, 0.30, 1.0));
@@ -637,6 +816,96 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, center, z, selected, wall_h + roof_h + 14.0 * z);
 }
 
+fn draw_dock(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let z = cam.zoom;
+    let c = footprint_corners(cam, e);
+    let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
+    let col = player_color(e.owner.unwrap_or(0));
+    let selected = g.selected.contains(&e.id);
+
+    // Pilings rising out of the water.
+    for k in 0..4 {
+        let p = c[k].lerp(center, 0.45);
+        draw_line(p.x, p.y + 4.0 * z, p.x, p.y - 8.0 * z, 2.5 * z, Color::new(0.30, 0.22, 0.13, 1.0));
+    }
+    // Wooden deck.
+    let inset = 0.10;
+    let deck: Vec<Vec2> = c.iter().map(|p| *p + (center - *p) * inset).collect();
+    fill_poly(&deck, Color::new(0.52, 0.38, 0.22, 1.0));
+    fill_poly(
+        &[deck[3], deck[2], deck[2] + vec2(0.0, -4.0 * z), deck[3] + vec2(0.0, -4.0 * z)],
+        Color::new(0.38, 0.27, 0.15, 1.0),
+    );
+    // Planks.
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        let a = deck[0].lerp(deck[1], t);
+        let b = deck[3].lerp(deck[2], t);
+        draw_line(a.x, a.y, b.x, b.y, 1.0, Color::new(0.40, 0.29, 0.16, 0.8));
+    }
+    // A small crane and crates.
+    draw_line(
+        center.x,
+        center.y,
+        center.x,
+        center.y - 18.0 * z,
+        2.0 * z,
+        Color::new(0.34, 0.24, 0.13, 1.0),
+    );
+    draw_line(
+        center.x,
+        center.y - 18.0 * z,
+        center.x + 10.0 * z,
+        center.y - 14.0 * z,
+        1.5 * z,
+        Color::new(0.34, 0.24, 0.13, 1.0),
+    );
+    draw_line(
+        center.x + 10.0 * z,
+        center.y - 14.0 * z,
+        center.x + 10.0 * z,
+        center.y - 8.0 * z,
+        1.0 * z,
+        Color::new(0.7, 0.68, 0.6, 0.8),
+    );
+    draw_rectangle(
+        center.x - 12.0 * z,
+        center.y - 5.0 * z,
+        6.0 * z,
+        5.0 * z,
+        Color::new(0.46, 0.34, 0.20, 1.0),
+    );
+    draw_rectangle(
+        center.x - 5.0 * z,
+        center.y - 4.0 * z,
+        5.0 * z,
+        4.0 * z,
+        Color::new(0.40, 0.30, 0.18, 1.0),
+    );
+    // Owner flag.
+    draw_line(
+        center.x,
+        center.y - 18.0 * z,
+        center.x,
+        center.y - 27.0 * z,
+        1.4 * z,
+        Color::new(0.25, 0.2, 0.15, 1.0),
+    );
+    fill_poly(
+        &[
+            vec2(center.x, center.y - 27.0 * z),
+            vec2(center.x + 10.0 * z, center.y - 24.5 * z),
+            vec2(center.x, center.y - 22.0 * z),
+        ],
+        col,
+    );
+
+    if selected {
+        draw_ellipse_ring(center, 30.0 * z, 15.0 * z, 2.0, gold());
+    }
+    draw_hp_bar(e, center, z, selected, 34.0 * z);
+}
+
 fn draw_foundation(_g: &Game, cam: &IsoCamera, e: &Entity) {
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
@@ -682,15 +951,21 @@ fn draw_projectiles(g: &Game, cam: &IsoCamera) {
         };
         let dir = (end - s).normalize_or_zero();
         let tail = s - dir * 12.0 * z;
-        draw_line(tail.x, tail.y, s.x, s.y, 2.0 * z, shade(col, 1.2));
-        draw_line(
-            s.x,
-            s.y,
-            s.x + dir.x * 4.0 * z,
-            s.y + dir.y * 4.0 * z,
-            3.0 * z,
-            gold(),
-        );
+        if p.fire {
+            draw_line(tail.x, tail.y, s.x, s.y, 3.0 * z, Color::new(0.95, 0.45, 0.12, 0.9));
+            draw_circle(s.x, s.y, 3.5 * z, Color::new(1.0, 0.75, 0.25, 0.95));
+            draw_circle(s.x, s.y, 1.8 * z, Color::new(1.0, 0.95, 0.7, 1.0));
+        } else {
+            draw_line(tail.x, tail.y, s.x, s.y, 2.0 * z, shade(col, 1.2));
+            draw_line(
+                s.x,
+                s.y,
+                s.x + dir.x * 4.0 * z,
+                s.y + dir.y * 4.0 * z,
+                3.0 * z,
+                gold(),
+            );
+        }
     }
 }
 
