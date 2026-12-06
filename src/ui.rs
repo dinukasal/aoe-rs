@@ -5,11 +5,12 @@ use macroquad::prelude::*;
 use crate::entity::*;
 use crate::game::{Game, MapKind, Outcome, SaveEntry};
 use crate::levels::{CampaignProgress, LEVELS};
+use crate::player::Player;
 use crate::util::{
     Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment, player_color,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum UiAction {
     Train(Kind),
     Build(Kind),
@@ -19,6 +20,8 @@ pub enum UiAction {
     Pause,
     Menu,
     JumpCamera(Vec2),
+    /// Show a notice in the HUD (e.g. why a command was refused).
+    Notify(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,6 +208,74 @@ fn draw_btn(
         );
     }
     hover && clicked && enabled
+}
+
+/// Human-readable reason a command is unavailable, e.g.
+/// "Need 75 wood and more housing".
+fn why_cannot(p: &Player, cost: &[u32; 4], pop_blocked: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (i, res) in Res::ALL.iter().enumerate() {
+        let need = cost[i].saturating_sub(p.amount(*res));
+        if need > 0 {
+            parts.push(format!("{} {}", need, res.name().to_lowercase()));
+        }
+    }
+    if pop_blocked {
+        parts.push("more housing".to_string());
+    }
+    if parts.is_empty() {
+        "not available".to_string()
+    } else {
+        format!("Need {}", parts.join(" and "))
+    }
+}
+
+/// Training button: on a refused click it explains what is missing.
+fn train_btn(
+    actions: &mut Vec<UiAction>,
+    g: &Game,
+    p: &Player,
+    kind: Kind,
+    hot: &str,
+    r: Rect,
+    mouse: Vec2,
+    clicked: bool,
+) {
+    let s = stats(kind);
+    let pop_ok = g.population(g.player) + g.queued_pop(g.player) + s.pop <= g.pop_cap(g.player);
+    let enabled = p.can_afford(&s.cost) && pop_ok;
+    if draw_btn(r, s.name, hot, &s.cost, enabled, mouse, clicked) {
+        actions.push(UiAction::Train(kind));
+    } else if !enabled && contains(r, mouse) && clicked {
+        actions.push(UiAction::Notify(format!(
+            "Cannot train {}: {}",
+            s.name,
+            why_cannot(p, &s.cost, !pop_ok)
+        )));
+    }
+}
+
+/// Build button: on a refused click it explains what is missing.
+fn build_btn(
+    actions: &mut Vec<UiAction>,
+    p: &Player,
+    kind: Kind,
+    hot: &str,
+    r: Rect,
+    mouse: Vec2,
+    clicked: bool,
+) {
+    let s = stats(kind);
+    let enabled = p.can_afford(&s.cost);
+    if draw_btn(r, s.name, hot, &s.cost, enabled, mouse, clicked) {
+        actions.push(UiAction::Build(kind));
+    } else if !enabled && contains(r, mouse) && clicked {
+        actions.push(UiAction::Notify(format!(
+            "Cannot build {}: {}",
+            s.name,
+            why_cannot(p, &s.cost, false)
+        )));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -397,20 +468,18 @@ fn draw_bottom_panel(
                         (Kind::TownCenter, "E"),
                         (Kind::WatchTower, "R"),
                         (Kind::Dock, "T"),
+                        (Kind::Wall, "G"),
+                        (Kind::Gate, "B"),
                     ] {
-                        let s = stats(kind);
-                        let enabled = p.can_afford(&s.cost);
-                        if draw_btn(
-                            Rect::new(bx, by, bw, bh),
-                            s.name,
+                        build_btn(
+                            actions,
+                            p,
+                            kind,
                             hot,
-                            &s.cost,
-                            enabled,
+                            Rect::new(bx, by, bw, bh),
                             mouse,
                             clicked,
-                        ) {
-                            actions.push(UiAction::Build(kind));
-                        }
+                        );
                         bx += bw + gap;
                     }
                     if draw_btn(
@@ -426,21 +495,16 @@ fn draw_bottom_panel(
                     }
                 }
                 Kind::TownCenter => {
-                    let s = stats(Kind::Villager);
-                    let enabled = p.can_afford(&s.cost)
-                        && g.population(g.player) + g.queued_pop(g.player) + s.pop
-                            <= g.pop_cap(g.player);
-                    if draw_btn(
-                        Rect::new(bx, by, bw, bh),
-                        "Villager",
+                    train_btn(
+                        actions,
+                        g,
+                        p,
+                        Kind::Villager,
                         "Q",
-                        &s.cost,
-                        enabled,
+                        Rect::new(bx, by, bw, bh),
                         mouse,
                         clicked,
-                    ) {
-                        actions.push(UiAction::Train(Kind::Villager));
-                    }
+                    );
                     bx += bw + gap;
                     if let Some((cost, next)) = p.next_age() {
                         let label = next.name().replace(" Age", "");
@@ -455,57 +519,62 @@ fn draw_bottom_panel(
                             clicked,
                         ) {
                             actions.push(UiAction::AdvanceAge);
+                        } else if !enabled && contains(Rect::new(bx, by, bw, bh), mouse) && clicked {
+                            let why = if p.age_target.is_some() {
+                                "Already advancing to the next age".to_string()
+                            } else {
+                                format!(
+                                    "Cannot advance to the {}: {}",
+                                    next.name(),
+                                    why_cannot(p, &cost, false)
+                                )
+                            };
+                            actions.push(UiAction::Notify(why));
                         }
                     } else {
-                        draw_btn(
-                            Rect::new(bx, by, bw, bh),
-                            "Max Age",
-                            "F",
-                            &[0; 4],
-                            false,
-                            mouse,
-                            clicked,
-                        );
+                        let r = Rect::new(bx, by, bw, bh);
+                        draw_btn(r, "Max Age", "F", &[0; 4], false, mouse, clicked);
+                        if contains(r, mouse) && clicked {
+                            actions.push(UiAction::Notify(
+                                "You are already in the Imperial Age".to_string(),
+                            ));
+                        }
                     }
                     bx += bw + gap;
                 }
                 Kind::Barracks => {
-                    for (kind, hot) in [(Kind::Militia, "Q"), (Kind::Archer, "W")] {
-                        let s = stats(kind);
-                        let enabled = p.can_afford(&s.cost)
-                            && g.population(g.player) + g.queued_pop(g.player) + s.pop
-                                <= g.pop_cap(g.player);
-                        if draw_btn(
-                            Rect::new(bx, by, bw, bh),
-                            s.name,
+                    for (kind, hot) in [
+                        (Kind::Militia, "Q"),
+                        (Kind::Archer, "W"),
+                        (Kind::Spearman, "E"),
+                        (Kind::Knight, "R"),
+                        (Kind::HorseArcher, "T"),
+                    ] {
+                        train_btn(
+                            actions,
+                            g,
+                            p,
+                            kind,
                             hot,
-                            &s.cost,
-                            enabled,
+                            Rect::new(bx, by, bw, bh),
                             mouse,
                             clicked,
-                        ) {
-                            actions.push(UiAction::Train(kind));
-                        }
+                        );
                         bx += bw + gap;
                     }
                 }
                 Kind::Dock => {
                     for (kind, hot) in [(Kind::FishingBoat, "Q"), (Kind::WarShip, "W")] {
-                        let s = stats(kind);
-                        let enabled = p.can_afford(&s.cost)
-                            && g.population(g.player) + g.queued_pop(g.player) + s.pop
-                                <= g.pop_cap(g.player);
-                        if draw_btn(
-                            Rect::new(bx, by, bw, bh),
-                            s.name,
+                        train_btn(
+                            actions,
+                            g,
+                            p,
+                            kind,
                             hot,
-                            &s.cost,
-                            enabled,
+                            Rect::new(bx, by, bw, bh),
                             mouse,
                             clicked,
-                        ) {
-                            actions.push(UiAction::Train(kind));
-                        }
+                        );
                         bx += bw + gap;
                     }
                 }

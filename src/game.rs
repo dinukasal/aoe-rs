@@ -813,6 +813,12 @@ impl Game {
         }
     }
 
+    /// A refusal notice with the error chime, used when a command is unavailable.
+    pub fn notify_error(&mut self, text: impl Into<String>) {
+        self.notify(text);
+        self.play_sfx(SfxEvent::Error);
+    }
+
     fn play_sfx(&mut self, ev: SfxEvent) {
         if self.sound_events.len() < 64 {
             self.sound_events.push(ev);
@@ -1177,6 +1183,14 @@ impl Game {
                 // Ships improve with the ages: fire arrows from Castle,
                 // heavier arrows against buildings from Imperial.
                 let mut atk = self.entities[i].atk;
+                // Spearmen brace their long weapons: double damage to cavalry.
+                let target_cavalry = self
+                    .entity(tid)
+                    .map(|t| t.kind.is_cavalry())
+                    .unwrap_or(false);
+                if self.entities[i].kind == Kind::Spearman && target_cavalry {
+                    atk *= 2.0;
+                }
                 let fire = self.entities[i].kind == Kind::WarShip && age >= 2;
                 if self.entities[i].kind == Kind::WarShip && age >= 3 {
                     if self.entity(tid).map(|t| t.kind.is_building()).unwrap_or(false) {
@@ -1554,10 +1568,35 @@ impl Game {
                 self.entities[fi].max_hp * (0.1 + 0.9 * self.entities[fi].build_progress);
             if self.entities[fi].build_progress >= 1.0 {
                 self.entities[fi].hp = self.entities[fi].max_hp;
+                let finished_wall = self.entities[fi].kind == Kind::Wall;
                 if self.entities[fi].owner == Some(self.player) {
                     let name = self.entities[fi].kind.name();
                     self.notify(format!("{} completed", name));
                     self.play_sfx(SfxEvent::BuildDone);
+                }
+                // Wall builders carry on along the wall instead of stopping
+                // after a single segment.
+                if finished_wall {
+                    let pos = self.entities[i].pos;
+                    let owner = self.entities[i].owner;
+                    let next = self
+                        .entities
+                        .iter()
+                        .filter(|e| {
+                            !e.dead
+                                && e.kind == Kind::Wall
+                                && e.owner == owner
+                                && e.is_foundation()
+                        })
+                        .map(|e| (e.id, e.dist_to(pos)))
+                        .filter(|(_, d)| *d <= 8.0)
+                        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+                        .map(|(id, _)| id);
+                    if let Some(wid) = next {
+                        self.entities[i].task = Task::building(wid);
+                        self.path_unit_to_entity(i, wid);
+                        return;
+                    }
                 }
                 self.set_idle(i);
             }
@@ -1665,7 +1704,14 @@ impl Game {
         };
         let allowed = match bkind {
             Kind::TownCenter => kind == Kind::Villager,
-            Kind::Barracks => matches!(kind, Kind::Militia | Kind::Archer),
+            Kind::Barracks => matches!(
+                kind,
+                Kind::Militia
+                    | Kind::Archer
+                    | Kind::Spearman
+                    | Kind::Knight
+                    | Kind::HorseArcher
+            ),
             Kind::Dock => matches!(kind, Kind::FishingBoat | Kind::WarShip),
             _ => false,
         };
@@ -2494,6 +2540,39 @@ fn format_ago(secs: u64) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Walls
+// ---------------------------------------------------------------------------
+
+/// Tiles along the perimeter of the rectangle spanned by two world points
+/// (or the line itself when the drag is flat). Used by wall placement.
+pub fn wall_tiles_between(a: Vec2, b: Vec2) -> Vec<(i32, i32)> {
+    let x0 = a.x.floor() as i32;
+    let y0 = a.y.floor() as i32;
+    let x1 = b.x.floor() as i32;
+    let y1 = b.y.floor() as i32;
+    let (xmin, xmax) = (x0.min(x1), x0.max(x1));
+    let (ymin, ymax) = (y0.min(y1), y0.max(y1));
+    let mut tiles = Vec::new();
+    if xmin == xmax && ymin == ymax {
+        tiles.push((xmin, ymin));
+    } else {
+        for x in xmin..=xmax {
+            tiles.push((x, ymin));
+            if ymax != ymin {
+                tiles.push((x, ymax));
+            }
+        }
+        for y in ymin + 1..ymax {
+            tiles.push((xmin, y));
+            if xmax != xmin {
+                tiles.push((xmax, y));
+            }
+        }
+    }
+    tiles
+}
+
 fn mirror(p: Vec2) -> Vec2 {
     vec2(MAP_W as f32 - p.x, MAP_H as f32 - p.y)
 }
@@ -2868,6 +2947,141 @@ mod tests {
         g.issue_command(&[attacker], Command::Attack(victim), 0);
         step(&mut g, 25.0);
         assert!(g.entity(victim).is_none(), "archer failed to kill villager");
+    }
+
+    #[test]
+    fn barracks_trains_new_units() {
+        let mut g = Game::new(6);
+        g.players[0].resources = [2000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::Barracks, tc_pos).unwrap();
+        let b = g.spawn_building(Kind::Barracks, 0, tile, true);
+        g.rebuild_blocked();
+        assert!(g.train(b, Kind::Spearman));
+        assert!(g.train(b, Kind::Knight));
+        assert!(g.train(b, Kind::HorseArcher));
+        step(&mut g, 80.0);
+        assert_eq!(g.units_of(0, Kind::Spearman).len(), 1);
+        assert_eq!(g.units_of(0, Kind::Knight).len(), 1);
+        assert_eq!(g.units_of(0, Kind::HorseArcher).len(), 1);
+    }
+
+    #[test]
+    fn spearmen_counter_cavalry() {
+        let mut g = Game::new(8);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let spearman = g.spawn_unit(Kind::Spearman, 0, p);
+        let knight = g.spawn_unit(Kind::Knight, 1, p + vec2(1.0, 0.0));
+        let full_hp = g.entity(knight).unwrap().hp;
+        g.issue_command(&[spearman], Command::Attack(knight), 0);
+        step(&mut g, 1.5);
+        let hp = g.entity(knight).unwrap().hp;
+        // A normal hit would be 7 - 2 armor = 5; the counter doubles the
+        // attack to 14, so 12 damage lands.
+        assert!(
+            hp <= full_hp - 10.0,
+            "spearman did not counter cavalry (hp {hp} of {full_hp})"
+        );
+    }
+
+    #[test]
+    fn walls_enclose_and_gates_let_units_through() {
+        let mut g = Game::new(14);
+        let c = g.bases[0];
+        let (cx, cy) = (c.x as i32, c.y as i32);
+        // Flatten and clear a 11x11 patch so only the walls block.
+        for y in cy - 5..=cy + 5 {
+            for x in cx - 5..=cx + 5 {
+                g.map.set(x, y, Terrain::Grass);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= (cx - 6) as f32
+                && p.x < (cx + 6) as f32
+                && p.y >= (cy - 6) as f32
+                && p.y < (cy + 6) as f32)
+        });
+        g.rebuild_blocked();
+
+        // Ring of walls at radius 3.
+        let mut ring = Vec::new();
+        for (x, y) in wall_tiles_between(
+            vec2((cx - 3) as f32 + 0.5, (cy - 3) as f32 + 0.5),
+            vec2((cx + 3) as f32 + 0.5, (cy + 3) as f32 + 0.5),
+        ) {
+            ring.push(g.spawn_building(Kind::Wall, 0, (x, y), true));
+        }
+        g.rebuild_blocked();
+        let inside = (cx, cy);
+        let outside = (cx + 5, cy + 5);
+        assert!(
+            g.map.find_path(&g.blocked, inside, outside).is_none(),
+            "walls failed to enclose the area"
+        );
+
+        // Replace one segment with a gate: the doorway is passable.
+        let gate_tile = ring
+            .iter()
+            .filter_map(|id| {
+                g.entity(*id).map(|e| {
+                    (
+                        e.id,
+                        (e.pos.x.floor() as i32, e.pos.y.floor() as i32),
+                    )
+                })
+            })
+            .find(|(_, t)| t.0 == cx + 3 && t.1 == cy)
+            .map(|(id, _)| id)
+            .unwrap();
+        g.entities.retain(|e| e.id != gate_tile);
+        g.spawn_building(Kind::Gate, 0, (cx + 3, cy), true);
+        g.rebuild_blocked();
+        assert!(
+            g.map.find_path(&g.blocked, inside, outside).is_some(),
+            "gate did not let a path through"
+        );
+    }
+
+    #[test]
+    fn wall_builder_chains_to_next_segment() {
+        let mut g = Game::new(12);
+        g.players[0].resources = [1000; 4];
+        let v = g.units_of(0, Kind::Villager)[0];
+        let vpos = g.entity(v).unwrap().pos;
+        let (x0, y0) = (vpos.x as i32, vpos.y as i32);
+        let mut pair = None;
+        'search: for y in y0 - 6..=y0 + 6 {
+            for x in x0 - 6..=x0 + 6 {
+                if g.can_place(Kind::Wall, (x, y)) && g.can_place(Kind::Wall, (x + 1, y)) {
+                    pair = Some(((x, y), (x + 1, y)));
+                    break 'search;
+                }
+            }
+        }
+        let (t1, t2) = pair.expect("no clear wall pair");
+        let w1 = g.place_building(Kind::Wall, 0, t1).unwrap();
+        let w2 = g.place_building(Kind::Wall, 0, t2).unwrap();
+        g.issue_command(&[v], Command::Build(w1), 0);
+        let mut t = 0.0;
+        while t < 30.0 {
+            g.update(1.0 / 30.0);
+            t += 1.0 / 30.0;
+            if g.entity(w1).map(|e| e.build_progress >= 1.0).unwrap_or(false) {
+                break;
+            }
+        }
+        assert!(
+            g.entity(w1).map(|e| e.build_progress >= 1.0).unwrap_or(false),
+            "first wall never finished"
+        );
+        assert_eq!(
+            g.entity(v).and_then(|e| e.task.target),
+            Some(w2),
+            "builder did not chain to the next wall segment"
+        );
     }
 
     #[test]

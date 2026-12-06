@@ -153,14 +153,22 @@ impl AiState {
             }
         }
 
-        // --- Army.
+        // --- Army. Mix the unit types, unlocking the stronger ones with age.
+        let age = g.players[owner as usize].age.idx();
         for b in g.buildings_of(owner, Kind::Barracks) {
             if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
-                if self.rng.chance(0.4) {
-                    g.train(b, Kind::Archer);
+                let kind = if age >= 2 && self.rng.chance(0.30) {
+                    Kind::Knight
+                } else if age >= 1 && self.rng.chance(0.30) {
+                    Kind::Spearman
+                } else if age >= 1 && self.rng.chance(0.25) {
+                    Kind::HorseArcher
+                } else if self.rng.chance(0.4) {
+                    Kind::Archer
                 } else {
-                    g.train(b, Kind::Militia);
-                }
+                    Kind::Militia
+                };
+                g.train(b, kind);
             }
         }
 

@@ -133,6 +133,10 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
         draw_boat(g, cam, e);
         return;
     }
+    if e.kind.is_cavalry() {
+        draw_cavalry(g, cam, e);
+        return;
+    }
     let s = cam.world_to_screen(e.pos);
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
@@ -260,6 +264,52 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
                 Color::new(0.82, 0.84, 0.88, 1.0),
             );
         }
+        Kind::Spearman => {
+            // Helmet with a short crest.
+            draw_rectangle(
+                head.x - 4.0 * z,
+                head.y - 5.0 * z,
+                8.0 * z,
+                3.0 * z,
+                Color::new(0.55, 0.58, 0.62, 1.0),
+            );
+            draw_line(
+                head.x,
+                head.y - 5.0 * z,
+                head.x,
+                head.y - 9.0 * z,
+                1.4 * z,
+                Color::new(0.75, 0.30, 0.22, 1.0),
+            );
+            // Small shield.
+            draw_circle(
+                base.x - 7.0 * z,
+                base.y - 12.0 * z,
+                3.6 * z,
+                shade(col, 0.8),
+            );
+            draw_circle_lines(base.x - 7.0 * z, base.y - 12.0 * z, 3.6 * z, 1.0, gold());
+            // Long spear.
+            let thrust = if walking {
+                0.0
+            } else {
+                (e.anim * 6.0).sin() * 1.5 * z
+            };
+            draw_line(
+                base.x + 4.0 * z,
+                base.y - 8.0 * z,
+                base.x + 13.0 * z + thrust,
+                base.y - 30.0 * z + thrust,
+                1.6 * z,
+                Color::new(0.5, 0.35, 0.2, 1.0),
+            );
+            draw_triangle(
+                vec2(base.x + 12.0 * z + thrust, base.y - 31.0 * z + thrust),
+                vec2(base.x + 15.0 * z + thrust, base.y - 29.0 * z + thrust),
+                vec2(base.x + 12.5 * z + thrust, base.y - 27.0 * z + thrust),
+                Color::new(0.82, 0.84, 0.88, 1.0),
+            );
+        }
         Kind::Archer => {
             // Hood.
             draw_circle(
@@ -305,6 +355,130 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     }
 
     draw_hp_bar(e, s, z, selected, 31.0 * z);
+}
+
+fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let s = cam.world_to_screen(e.pos);
+    let z = cam.zoom;
+    let owner = e.owner.unwrap_or(0);
+    let col = player_color(owner);
+    let selected = g.selected.contains(&e.id);
+    let walking = e.path_i < e.path.len();
+    let stride = if walking {
+        (e.anim * 11.0).sin() * 3.0 * z
+    } else {
+        0.0
+    };
+    let bob = if walking {
+        (e.anim * 11.0).sin().abs() * 1.5 * z
+    } else {
+        0.0
+    };
+    let base = vec2(s.x, s.y - bob);
+    let horse = Color::new(0.42, 0.30, 0.20, 1.0);
+    let horse_dark = shade(horse, 0.7);
+    let skin = Color::new(0.85, 0.68, 0.52, 1.0);
+
+    // Shadow and selection.
+    draw_ellipse_fill(
+        vec2(s.x, s.y),
+        16.0 * z,
+        6.0 * z,
+        Color::new(0.0, 0.0, 0.0, 0.25),
+    );
+    if selected {
+        draw_ellipse_ring(vec2(s.x, s.y), 20.0 * z, 9.0 * z, 2.0, gold());
+    }
+
+    // Four legs, alternating stride.
+    for (dx, phase) in [(-8.0, 1.0), (-4.0, -1.0), (5.0, -1.0), (8.0, 1.0)] {
+        draw_line(
+            base.x + dx * z,
+            base.y - 8.0 * z,
+            base.x + (dx + stride * phase) * z,
+            base.y,
+            2.2 * z,
+            horse_dark,
+        );
+    }
+
+    // Body, neck, head and tail.
+    draw_ellipse_fill(
+        vec2(base.x, base.y - 11.0 * z),
+        11.0 * z,
+        5.0 * z,
+        horse,
+    );
+    draw_line(
+        base.x + 8.0 * z,
+        base.y - 13.0 * z,
+        base.x + 12.0 * z,
+        base.y - 20.0 * z,
+        4.0 * z,
+        horse,
+    );
+    draw_circle(base.x + 13.0 * z, base.y - 21.0 * z, 2.8 * z, horse);
+    draw_line(
+        base.x - 10.0 * z,
+        base.y - 12.0 * z,
+        base.x - 14.0 * z,
+        base.y - 5.0 * z,
+        2.0 * z,
+        horse_dark,
+    );
+    // Saddle blanket in the owner's colour.
+    draw_rectangle(base.x - 4.0 * z, base.y - 17.0 * z, 8.0 * z, 3.0 * z, col);
+
+    // Rider.
+    let torso_top = base.y - 30.0 * z;
+    draw_rectangle(base.x - 4.5 * z, torso_top, 9.0 * z, 9.0 * z, col);
+    let head = vec2(base.x, torso_top - 4.0 * z);
+    draw_circle(head.x, head.y, 3.6 * z, skin);
+    draw_rectangle(
+        head.x - 3.6 * z,
+        head.y - 4.0 * z,
+        7.2 * z,
+        2.5 * z,
+        Color::new(0.55, 0.58, 0.62, 1.0),
+    );
+
+    if e.kind == Kind::Knight {
+        // Lance and shield.
+        draw_line(
+            base.x + 4.0 * z,
+            base.y - 26.0 * z,
+            base.x + 17.0 * z,
+            base.y - 37.0 * z,
+            1.8 * z,
+            Color::new(0.82, 0.84, 0.88, 1.0),
+        );
+        draw_circle(base.x - 5.0 * z, base.y - 24.0 * z, 4.0 * z, shade(col, 0.8));
+        draw_circle_lines(
+            base.x - 5.0 * z,
+            base.y - 24.0 * z,
+            4.0 * z,
+            1.0,
+            gold(),
+        );
+    } else {
+        // Recurve bow.
+        let bx = base.x + 5.0 * z;
+        let by = base.y - 25.0 * z;
+        for k in 0..5 {
+            let a0 = -1.2 + k as f32 * 0.5;
+            let a1 = -1.2 + (k + 1) as f32 * 0.5;
+            draw_line(
+                bx + a0.cos() * 5.0 * z,
+                by + a0.sin() * 7.0 * z,
+                bx + a1.cos() * 5.0 * z,
+                by + a1.sin() * 7.0 * z,
+                1.1 * z,
+                Color::new(0.55, 0.38, 0.2, 1.0),
+            );
+        }
+    }
+
+    draw_hp_bar(e, s, z, selected, 34.0 * z);
 }
 
 fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
@@ -668,6 +842,10 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         draw_dock(g, cam, e);
         return;
     }
+    if matches!(e.kind, Kind::Wall | Kind::Gate) {
+        draw_wall(g, cam, e);
+        return;
+    }
     let z = cam.zoom;
     let selected = g.selected.contains(&e.id);
     let owner = e.owner.unwrap_or(0);
@@ -906,6 +1084,94 @@ fn draw_dock(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, center, z, selected, 34.0 * z);
 }
 
+fn draw_wall(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let z = cam.zoom;
+    let c = footprint_corners(cam, e);
+    let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
+    let col = player_color(e.owner.unwrap_or(0));
+    let selected = g.selected.contains(&e.id);
+    let stone = Color::new(0.56, 0.54, 0.50, 1.0);
+    let h = 20.0 * z;
+    let up = vec2(0.0, -h);
+
+    // Ground plinth.
+    fill_poly(&c, Color::new(0.30, 0.26, 0.20, 1.0));
+
+    // Faces and top.
+    fill_poly(&[c[3], c[2], c[2] + up, c[3] + up], shade(stone, 0.78));
+    fill_poly(&[c[2], c[1], c[1] + up, c[2] + up], shade(stone, 1.0));
+    fill_poly(&[c[1], c[0], c[0] + up, c[1] + up], shade(stone, 0.7));
+    fill_poly(
+        &[c[0] + up, c[1] + up, c[2] + up, c[3] + up],
+        shade(stone, 1.12),
+    );
+
+    // Stone joints.
+    for k in 1..3 {
+        let t = k as f32 / 3.0;
+        let a = c[3].lerp(c[2], t);
+        let b = c[2].lerp(c[1], t);
+        draw_line(a.x, a.y, b.x, b.y, 1.0, shade(stone, 0.6));
+        draw_line(
+            a.x,
+            a.y + up.y * 0.5,
+            b.x,
+            b.y + up.y * 0.5,
+            1.0,
+            shade(stone, 0.65),
+        );
+    }
+
+    // Crenellations along the front edges.
+    for k in 0..3 {
+        let t = (k as f32 + 0.5) / 3.0;
+        let p = c[3].lerp(c[2], t) + up;
+        draw_rectangle(
+            p.x - 2.0 * z,
+            p.y - 4.0 * z,
+            4.0 * z,
+            4.0 * z,
+            shade(stone, 0.85),
+        );
+        let q = c[2].lerp(c[1], t) + up;
+        draw_rectangle(
+            q.x - 2.0 * z,
+            q.y - 4.0 * z,
+            4.0 * z,
+            4.0 * z,
+            shade(stone, 1.05),
+        );
+    }
+
+    // Owner stripe along the parapet.
+    fill_poly(
+        &[
+            c[3] + up,
+            c[2] + up,
+            c[2] + up + vec2(0.0, -3.0 * z),
+            c[3] + up + vec2(0.0, -3.0 * z),
+        ],
+        col,
+    );
+
+    if e.kind == Kind::Gate {
+        // Arched doorway.
+        let p = c[2];
+        let w = (c[1] - c[2]).length() * 0.3;
+        let ah = h * 0.7;
+        let dark = Color::new(0.10, 0.08, 0.06, 1.0);
+        draw_rectangle(p.x - w, p.y - ah, w * 2.0, ah, dark);
+        draw_circle(p.x, p.y - ah, w, dark);
+        draw_rectangle_lines(p.x - w, p.y - ah, w * 2.0, ah, 1.2, shade(stone, 0.75));
+        draw_circle_lines(p.x, p.y - ah, w, 1.2, shade(stone, 0.75));
+    }
+
+    if selected {
+        draw_ellipse_ring(center, 14.0 * z, 7.0 * z, 2.0, gold());
+    }
+    draw_hp_bar(e, center, z, selected, 28.0 * z);
+}
+
 fn draw_foundation(_g: &Game, cam: &IsoCamera, e: &Entity) {
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
@@ -1022,6 +1288,22 @@ fn draw_placement(g: &Game, cam: &IsoCamera) {
         &[c[3] + up, c[0] + up, center + up + vec2(0.0, -16.0 * z)],
         alpha(col, 0.4),
     );
+}
+
+pub fn draw_wall_preview(g: &Game, cam: &IsoCamera, start: Vec2, cur: Vec2) {
+    let tiles =
+        crate::game::wall_tiles_between(cam.screen_to_world(start), cam.screen_to_world(cur));
+    let hw = TILE_W * 0.5 * cam.zoom;
+    let hh = TILE_H * 0.5 * cam.zoom;
+    for t in tiles {
+        let center = cam.world_to_screen(vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
+        let col = if g.can_place(Kind::Wall, t) {
+            Color::new(0.35, 0.9, 0.4, 0.35)
+        } else {
+            Color::new(0.95, 0.3, 0.25, 0.45)
+        };
+        draw_diamond(center, hw, hh, col);
+    }
 }
 
 fn draw_selection_markers(g: &Game, cam: &IsoCamera) {

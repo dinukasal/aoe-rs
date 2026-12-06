@@ -8,7 +8,8 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 
 - Isometric 64×64 map with forests, berry bushes, gold and stone mines, water and fog of war.
 - Four resources (food, wood, gold, stone), villager gathering with carry capacity and drop-off at Town Centers.
-- Buildings: Town Center, House, Barracks, Watch Tower (a stone-powered defensive tower) and Dock. Foundations are constructed by villagers and block movement.
+- Buildings: Town Center, House, Barracks, Watch Tower (a stone-powered defensive tower), Dock, and **Walls and Gates** you can drag to enclose an area. Foundations are constructed by villagers and block movement; gates are doorways anyone can pass.
+- **Five soldier types**: Militia (all-round melee), Archer (ranged), Spearman (braces to deal double damage to cavalry), Knight (heavy fast cavalry) and Horse Archer (fast ranged cavalry).
 - **Naval warfare**: fish shoals (and rich tuna shoals) in the seas, fishing boats that net food and drop it at a Dock, and war galleys that loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
 - **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish.
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
@@ -52,7 +53,8 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Mouse wheel | Zoom |
 | H | Select all Town Centers |
 | `.` | Cycle idle villagers |
-| Q / W / E / R / T | Contextual command-panel hotkeys |
+| Q / W / E / R / T | Contextual command-panel hotkeys (Barracks: Militia, Archer, Spearman, Knight, Horse Archer) |
+| G / B (villager selected) | Place Walls / a Gate |
 | A then click | Attack-move with soldiers |
 | X | Stop selected units |
 | Space + drag | Pan the map |
@@ -70,7 +72,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 1. Select your villagers and right-click trees, berries, gold or stone to gather. Resources are dropped at the Town Center.
 2. Build a **House** (30 wood) before hitting the population cap, then a **Barracks** (175 wood). A **Watch Tower** (100 wood, 50 stone) defends your base with arrows.
 3. Train villagers continuously and keep them gathering.
-4. Train Militia and Archers, then right-click the enemy base to attack.
+4. Train Militia, Archers, Spearmen, Knights and Horse Archers, then right-click the enemy base to attack. Spearmen counter cavalry.
 5. Advance ages at the Town Center to make your new units stronger.
 6. Build a **Dock** (150 wood) on the shore, then train **Fishing Boats** to net the fish shoals and **War Galleys** to rule the water.
 7. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own.
@@ -114,7 +116,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-42 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production and a 5-minute soak simulation.
+46 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining and a 5-minute soak simulation.
 
 ## Prior art
 

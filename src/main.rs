@@ -13,7 +13,7 @@ mod util;
 
 use macroquad::prelude::*;
 
-use entity::Kind;
+use entity::{Kind, stats};
 use game::{Command, Game, Outcome, SaveEntry};
 use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
 use sfx::{Sfx, SfxEvent};
@@ -270,7 +270,11 @@ async fn main() {
 
             render::draw_game(&game, &cam);
             if let Some(start) = drag_start {
-                render::draw_drag_box(start, mouse);
+                if game.placement == Some(Kind::Wall) {
+                    render::draw_wall_preview(&game, &cam, start, mouse);
+                } else {
+                    render::draw_drag_box(start, mouse);
+                }
             }
             if attack_move {
                 draw_circle(mouse.x, mouse.y, 6.0, Color::new(0.9, 0.25, 0.2, 0.75));
@@ -481,19 +485,43 @@ fn handle_game_input(
             game.placement = None;
             return;
         }
+        if kind == Kind::Wall {
+            // Walls are painted: drag a line or a box to enclose an area.
+            if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
+                *drag_start = Some(mouse);
+            }
+            if is_mouse_button_released(MouseButton::Left) {
+                if let Some(start) = drag_start.take() {
+                    let tiles =
+                        game::wall_tiles_between(cam.screen_to_world(start), game.mouse_world);
+                    let builders = builder_ids(game);
+                    let mut placed: Vec<u32> = Vec::new();
+                    for t in tiles {
+                        let broke = !game.players[0].can_afford(&stats(Kind::Wall).cost);
+                        if broke {
+                            break;
+                        }
+                        if let Some(fid) = game.place_building(Kind::Wall, 0, t) {
+                            placed.push(fid);
+                        }
+                    }
+                    if !builders.is_empty() {
+                        for (k, fid) in placed.iter().enumerate() {
+                            let v = builders[k % builders.len()];
+                            game.issue_command(&[v], Command::Build(*fid), 0);
+                        }
+                    }
+                    if !shift && !placed.is_empty() {
+                        game.placement = None;
+                    }
+                }
+            }
+            return;
+        }
         if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
             let tile = game.placement_tile();
             if let Some(fid) = game.place_building(kind, 0, tile) {
-                let builders: Vec<u32> = game
-                    .selected
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        game.entity(*id)
-                            .map(|e| e.kind == Kind::Villager && e.owner == Some(0))
-                            .unwrap_or(false)
-                    })
-                    .collect();
+                let builders = builder_ids(game);
                 game.issue_command(&builders, Command::Build(fid), 0);
                 if shift {
                     game.placement = Some(kind);
@@ -551,6 +579,19 @@ fn handle_game_input(
     if is_mouse_button_pressed(MouseButton::Right) && !over_ui {
         right_click(game, cam, mouse);
     }
+}
+
+/// Selected villagers that can build.
+fn builder_ids(game: &Game) -> Vec<u32> {
+    game.selected
+        .iter()
+        .copied()
+        .filter(|id| {
+            game.entity(*id)
+                .map(|e| e.kind == Kind::Villager && e.owner == Some(0))
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
@@ -654,6 +695,12 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::T) {
                 game.placement = Some(Kind::Dock);
             }
+            if is_key_pressed(KeyCode::G) {
+                game.placement = Some(Kind::Wall);
+            }
+            if is_key_pressed(KeyCode::B) {
+                game.placement = Some(Kind::Gate);
+            }
         }
         Kind::TownCenter => {
             if is_key_pressed(KeyCode::Q) {
@@ -676,6 +723,21 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
                     game.train(b, Kind::Archer);
+                }
+            }
+            if is_key_pressed(KeyCode::E) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::Spearman);
+                }
+            }
+            if is_key_pressed(KeyCode::R) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::Knight);
+                }
+            }
+            if is_key_pressed(KeyCode::T) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::HorseArcher);
                 }
             }
         }
@@ -793,6 +855,7 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
             cam.center = p;
             cam.clamp();
         }
+        UiAction::Notify(msg) => game.notify_error(msg),
     }
 }
 

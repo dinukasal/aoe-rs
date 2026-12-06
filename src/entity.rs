@@ -91,11 +91,16 @@ pub enum Kind {
     Villager,
     Militia,
     Archer,
+    Spearman,
+    Knight,
+    HorseArcher,
     TownCenter,
     House,
     Barracks,
     WatchTower,
     Dock,
+    Wall,
+    Gate,
     FishingBoat,
     WarShip,
     Tree,
@@ -110,7 +115,14 @@ impl Kind {
     pub fn is_unit(self) -> bool {
         matches!(
             self,
-            Kind::Villager | Kind::Militia | Kind::Archer | Kind::FishingBoat | Kind::WarShip
+            Kind::Villager
+                | Kind::Militia
+                | Kind::Archer
+                | Kind::Spearman
+                | Kind::Knight
+                | Kind::HorseArcher
+                | Kind::FishingBoat
+                | Kind::WarShip
         )
     }
 
@@ -122,6 +134,8 @@ impl Kind {
                 | Kind::Barracks
                 | Kind::WatchTower
                 | Kind::Dock
+                | Kind::Wall
+                | Kind::Gate
         )
     }
 
@@ -133,7 +147,20 @@ impl Kind {
     }
 
     pub fn is_military(self) -> bool {
-        matches!(self, Kind::Militia | Kind::Archer | Kind::WarShip)
+        matches!(
+            self,
+            Kind::Militia
+                | Kind::Archer
+                | Kind::Spearman
+                | Kind::Knight
+                | Kind::HorseArcher
+                | Kind::WarShip
+        )
+    }
+
+    /// Mounted units, which spearmen counter.
+    pub fn is_cavalry(self) -> bool {
+        matches!(self, Kind::Knight | Kind::HorseArcher)
     }
 
     /// Units that only travel on water.
@@ -146,8 +173,11 @@ impl Kind {
         matches!(self, Kind::Fish | Kind::Tuna)
     }
 
-    /// Blocks the pathfinding grid.
+    /// Blocks the pathfinding grid. Gates are doorways and let everyone through.
     pub fn blocks(self) -> bool {
+        if self == Kind::Gate {
+            return false;
+        }
         self.is_building() || self.is_resource()
     }
 
@@ -261,6 +291,49 @@ pub fn stats(kind: Kind) -> Stats {
             aggro: 6.0,
             ..Default::default()
         },
+        Kind::Spearman => Stats {
+            name: "Spearman",
+            hp: 50.0,
+            speed: 3.0,
+            attack: 7.0,
+            range: 0.9,
+            armor: 0.5,
+            interval: 1.3,
+            cost: [35, 25, 0, 0],
+            train_time: 13.0,
+            military: true,
+            aggro: 5.0,
+            ..Default::default()
+        },
+        Kind::Knight => Stats {
+            name: "Knight",
+            hp: 110.0,
+            speed: 4.2,
+            attack: 12.0,
+            range: 0.7,
+            armor: 2.0,
+            interval: 1.4,
+            pop: 2,
+            cost: [60, 0, 75, 0],
+            train_time: 20.0,
+            military: true,
+            aggro: 6.0,
+            ..Default::default()
+        },
+        Kind::HorseArcher => Stats {
+            name: "Horse Archer",
+            hp: 55.0,
+            speed: 3.9,
+            attack: 5.0,
+            range: 5.0,
+            interval: 1.7,
+            cost: [40, 0, 50, 0],
+            train_time: 18.0,
+            military: true,
+            projectile: true,
+            aggro: 6.0,
+            ..Default::default()
+        },
         Kind::TownCenter => Stats {
             name: "Town Center",
             hp: 2400.0,
@@ -314,6 +387,24 @@ pub fn stats(kind: Kind) -> Stats {
             cost: [0, 150, 0, 0],
             build_time: 25.0,
             dropoff: true,
+            ..Default::default()
+        },
+        Kind::Wall => Stats {
+            name: "Wall",
+            hp: 350.0,
+            radius: 0.55,
+            foot: (1, 1),
+            cost: [0, 6, 0, 0],
+            build_time: 4.0,
+            ..Default::default()
+        },
+        Kind::Gate => Stats {
+            name: "Gate",
+            hp: 300.0,
+            radius: 0.55,
+            foot: (1, 1),
+            cost: [0, 10, 0, 0],
+            build_time: 5.0,
             ..Default::default()
         },
         Kind::FishingBoat => Stats {
