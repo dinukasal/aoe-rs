@@ -437,11 +437,11 @@ fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
         if mouse.x > cam.viewport.x - edge {
             sx += 1.0;
         }
-        if mouse.y > ui::TOP_BAR_H + edge && mouse.y < cam.viewport.y - ui::BOTTOM_H - edge {
-            if mouse.y < ui::TOP_BAR_H + edge * 2.0 {
+        if mouse.y > ui::top_bar_h() + edge && mouse.y < cam.viewport.y - ui::bottom_h() - edge {
+            if mouse.y < ui::top_bar_h() + edge * 2.0 {
                 sy -= 1.0;
             }
-            if mouse.y > cam.viewport.y - ui::BOTTOM_H - edge * 2.0 {
+            if mouse.y > cam.viewport.y - ui::bottom_h() - edge * 2.0 {
                 sy += 1.0;
             }
         }
@@ -673,6 +673,20 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
                 cam.clamp();
             }
         }
+    }
+
+    // HUD text size.
+    let mod_key = is_key_down(KeyCode::LeftControl)
+        || is_key_down(KeyCode::RightControl)
+        || is_key_down(KeyCode::LeftSuper)
+        || is_key_down(KeyCode::RightSuper);
+    if mod_key && is_key_pressed(KeyCode::Equal) {
+        ui::bump_hud_scale(0.1);
+        game.notify(format!("HUD text size: {:.0}%", ui::hud_scale() * 100.0));
+    }
+    if mod_key && is_key_pressed(KeyCode::Minus) {
+        ui::bump_hud_scale(-0.1);
+        game.notify(format!("HUD text size: {:.0}%", ui::hud_scale() * 100.0));
     }
 
     let (kind, owner) = match game.primary_selected() {

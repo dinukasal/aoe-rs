@@ -1,5 +1,7 @@
 //! HUD, menus and overlays.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use macroquad::prelude::*;
 
 use crate::entity::*;
@@ -80,11 +82,44 @@ pub enum EscapeChoice {
     Load(usize),
 }
 
-pub const TOP_BAR_H: f32 = 36.0;
-pub const BOTTOM_H: f32 = 168.0;
+// ---------------------------------------------------------------------------
+// HUD text scale
+// ---------------------------------------------------------------------------
+
+/// Text scale of the in-game HUD in percent (100 = default).
+static HUD_SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+
+/// Current HUD text scale (1.0 = default, up to 1.5).
+pub fn hud_scale() -> f32 {
+    HUD_SCALE_PCT.load(Ordering::Relaxed) as f32 / 100.0
+}
+
+pub fn set_hud_scale(scale: f32) {
+    let pct = (scale.clamp(1.0, 1.5) * 100.0).round() as u32;
+    HUD_SCALE_PCT.store(pct, Ordering::Relaxed);
+}
+
+pub fn bump_hud_scale(delta: f32) {
+    set_hud_scale(hud_scale() + delta);
+}
+
+/// Height of the top resource bar.
+pub fn top_bar_h() -> f32 {
+    36.0 * hud_scale()
+}
+
+/// Height of the bottom command panel.
+pub fn bottom_h() -> f32 {
+    168.0 * hud_scale()
+}
+
+/// HUD text, drawn at the current scale.
+fn hud_text(t: &str, x: f32, y: f32, size: f32, color: Color) {
+    draw_text(t, x, y, size * hud_scale(), color);
+}
 
 pub fn mouse_over_ui(p: Vec2) -> bool {
-    p.y <= TOP_BAR_H || p.y >= screen_height() - BOTTOM_H
+    p.y <= top_bar_h() || p.y >= screen_height() - bottom_h()
 }
 
 fn contains(r: Rect, p: Vec2) -> bool {
@@ -186,20 +221,21 @@ fn draw_btn(
     } else {
         Color::new(0.5, 0.45, 0.38, 1.0)
     };
-    center_text(title, r.x + r.w / 2.0, r.y + 22.0, 15.0, fg);
+    let s = hud_scale();
+    center_text(title, r.x + r.w / 2.0, r.y + 22.0 * s, 15.0 * s, fg);
     draw_text(
         hot,
-        r.x + 5.0,
-        r.y + 13.0,
-        11.0,
+        r.x + 5.0 * s,
+        r.y + 13.0 * s,
+        11.0 * s,
         Color::new(0.75, 0.65, 0.4, 1.0),
     );
     if !cost.iter().all(|c| *c == 0) {
         center_text(
             &cost_text(cost),
             r.x + r.w / 2.0,
-            r.y + r.h - 7.0,
-            11.0,
+            r.y + r.h - 7.0 * s,
+            11.0 * s,
             if enabled {
                 Color::new(0.78, 0.74, 0.62, 1.0)
             } else {
@@ -299,19 +335,15 @@ fn draw_objective(g: &Game) {
     let Some(idx) = g.level_id else { return };
     let Some(level) = LEVELS.get(idx) else { return };
     let w = screen_width();
-    draw_rectangle(0.0, TOP_BAR_H, w, 26.0, Color::new(0.05, 0.05, 0.03, 0.62));
-    draw_line(
-        0.0,
-        TOP_BAR_H + 26.0,
-        w,
-        TOP_BAR_H + 26.0,
-        1.0,
-        Color::new(0.35, 0.29, 0.15, 0.8),
-    );
-    draw_text(
+    let s = hud_scale();
+    let h = 26.0 * s;
+    let y0 = top_bar_h();
+    draw_rectangle(0.0, y0, w, h, Color::new(0.05, 0.05, 0.03, 0.62));
+    draw_line(0.0, y0 + h, w, y0 + h, 1.0, Color::new(0.35, 0.29, 0.15, 0.8));
+    hud_text(
         &format!("{}  •  {}", level.name, g.objective_text()),
-        14.0,
-        TOP_BAR_H + 18.0,
+        14.0 * s,
+        y0 + 18.0 * s,
         15.0,
         parchment(),
     );
@@ -319,39 +351,44 @@ fn draw_objective(g: &Game) {
 
 fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction>) {
     let w = screen_width();
-    draw_rectangle(0.0, 0.0, w, TOP_BAR_H, Color::new(0.10, 0.08, 0.05, 0.97));
+    let s = hud_scale();
+    let bar = top_bar_h();
+    draw_rectangle(0.0, 0.0, w, bar, Color::new(0.10, 0.08, 0.05, 0.97));
     draw_line(
         0.0,
-        TOP_BAR_H,
+        bar,
         w,
-        TOP_BAR_H,
+        bar,
         2.0,
         Color::new(0.45, 0.36, 0.18, 1.0),
     );
 
     let p = &g.players[g.player as usize];
-    let mut x = 14.0;
+    let mut x = 14.0 * s;
     for res in Res::ALL {
-        res_icon(res, vec2(x + 7.0, 19.0), 6.0);
-        draw_text(
+        res_icon(res, vec2(x + 7.0 * s, 19.0 * s), 6.0 * s);
+        hud_text(
             &p.amount(res).to_string(),
-            x + 20.0,
-            24.0,
+            x + 20.0 * s,
+            24.0 * s,
             18.0,
             parchment(),
         );
-        x += 88.0;
+        x += 88.0 * s;
     }
 
     let pop = g.population(g.player);
     let cap = g.pop_cap(g.player);
-    draw_text(&format!("Pop {pop}/{cap}"), x, 24.0, 18.0, parchment());
-    x += 92.0;
-    draw_text(p.age.name(), x, 24.0, 18.0, gold());
+    hud_text(&format!("Pop {pop}/{cap}"), x, 24.0 * s, 18.0, parchment());
+    x += 92.0 * s;
+    hud_text(p.age.name(), x, 24.0 * s, 18.0, gold());
 
     // Right side: clock + speed + pause + menu.
-    let mut rx = w - 10.0;
-    let pause_rect = Rect::new(rx - 30.0, 7.0, 30.0, 22.0);
+    let mut rx = w - 10.0 * s;
+    let bw = 30.0 * s;
+    let bh = 22.0 * s;
+    let by = 7.0 * s;
+    let pause_rect = Rect::new(rx - bw, by, bw, bh);
     if small_btn(
         pause_rect,
         if g.paused { ">" } else { "||" },
@@ -361,42 +398,42 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
     ) {
         actions.push(UiAction::Pause);
     }
-    rx -= 36.0;
-    let menu_rect = Rect::new(rx - 30.0, 7.0, 30.0, 22.0);
+    rx -= 36.0 * s;
+    let menu_rect = Rect::new(rx - bw, by, bw, bh);
     if small_btn(menu_rect, "", false, mouse, clicked) {
         actions.push(UiAction::Menu);
     }
     for k in 0..3 {
-        let ly = menu_rect.y + 7.0 + k as f32 * 4.0;
+        let ly = menu_rect.y + 7.0 * s + k as f32 * 4.0 * s;
         draw_line(
-            menu_rect.x + 9.0,
+            menu_rect.x + 9.0 * s,
             ly,
-            menu_rect.x + menu_rect.w - 9.0,
+            menu_rect.x + menu_rect.w - 9.0 * s,
             ly,
             1.5,
             parchment(),
         );
     }
-    rx -= 36.0;
-    for s in [3.0f32, 2.0, 1.0] {
-        let r = Rect::new(rx - 30.0, 7.0, 28.0, 22.0);
+    rx -= 36.0 * s;
+    for sp in [3.0f32, 2.0, 1.0] {
+        let r = Rect::new(rx - 30.0 * s, by, 28.0 * s, bh);
         if small_btn(
             r,
-            &format!("{}x", s as i32),
-            (g.speed - s).abs() < 0.01,
+            &format!("{}x", sp as i32),
+            (g.speed - sp).abs() < 0.01,
             mouse,
             clicked,
         ) {
-            actions.push(UiAction::Speed(s));
+            actions.push(UiAction::Speed(sp));
         }
-        rx -= 32.0;
+        rx -= 32.0 * s;
     }
     let clock = g.clock();
-    let cw = measure_text(&clock, None, 16, 1.0).width;
-    draw_text(
+    let cw = measure_text(&clock, None, (16.0 * s) as u16, 1.0).width;
+    hud_text(
         &clock,
-        rx - cw - 8.0,
-        24.0,
+        rx - cw - 8.0 * s,
+        24.0 * s,
         16.0,
         Color::new(0.75, 0.72, 0.62, 1.0),
     );
@@ -413,25 +450,27 @@ fn small_btn(r: Rect, label: &str, active: bool, mouse: Vec2, clicked: bool) -> 
     };
     draw_rectangle(r.x, r.y, r.w, r.h, bg);
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.45, 0.38, 0.22, 1.0));
-    center_text(label, r.x + r.w / 2.0, r.y + 16.0, 14.0, parchment());
+    let s = hud_scale();
+    center_text(label, r.x + r.w / 2.0, r.y + 16.0 * s, 14.0 * s, parchment());
     hover && clicked
 }
 
 fn draw_notices(g: &Game) {
-    let mut y = TOP_BAR_H + if g.level_id.is_some() { 46.0 } else { 20.0 };
+    let s = hud_scale();
+    let mut y = top_bar_h() + if g.level_id.is_some() { 46.0 * s } else { 20.0 * s };
     for n in g.notices.iter().rev() {
         let a = (n.ttl / 0.6).min(1.0);
-        let w = measure_text(&n.text, None, 16, 1.0).width + 24.0;
+        let w = measure_text(&n.text, None, (16.0 * s) as u16, 1.0).width + 24.0 * s;
         let cx = screen_width() / 2.0;
         draw_rectangle(
             cx - w / 2.0,
-            y - 15.0,
+            y - 15.0 * s,
             w,
-            22.0,
+            22.0 * s,
             Color::new(0.05, 0.04, 0.03, 0.75 * a),
         );
-        center_text(&n.text, cx, y, 16.0, Color::new(0.95, 0.88, 0.7, a));
-        y += 25.0;
+        center_text(&n.text, cx, y, 16.0 * s, Color::new(0.95, 0.88, 0.7, a));
+        y += 25.0 * s;
     }
 }
 
@@ -444,18 +483,19 @@ fn draw_bottom_panel(
 ) {
     let w = screen_width();
     let h = screen_height();
-    let y0 = h - BOTTOM_H;
-    draw_rectangle(0.0, y0, w, BOTTOM_H, panel());
+    let s = hud_scale();
+    let y0 = h - bottom_h();
+    draw_rectangle(0.0, y0, w, bottom_h(), panel());
     draw_line(0.0, y0, w, y0, 2.0, Color::new(0.45, 0.36, 0.18, 1.0));
 
-    draw_selection_info(g, vec2(14.0, y0 + 10.0));
+    draw_selection_info(g, vec2(14.0 * s, y0 + 10.0 * s));
 
     // Commands.
-    let mut bx = 14.0;
-    let by = y0 + 78.0;
-    let bw = 84.0;
-    let bh = 52.0;
-    let gap = 6.0;
+    let mut bx = 14.0 * s;
+    let by = y0 + 78.0 * s;
+    let bw = 84.0 * s;
+    let bh = 52.0 * s;
+    let gap = 6.0 * s;
     let p = &g.players[g.player as usize];
 
     if let Some(primary) = g.primary_selected() {
@@ -596,33 +636,35 @@ fn draw_bottom_panel(
             }
         }
     } else {
-        draw_text(
+        hud_text(
             "Left-click to select  •  Drag to box-select  •  Right-click to command",
-            16.0,
-            by + 22.0,
+            16.0 * s,
+            by + 22.0 * s,
             17.0,
             Color::new(0.76, 0.72, 0.62, 1.0),
         );
-        draw_text(
+        hud_text(
             "WASD / edge / space-drag pan  •  Wheel to zoom  •  H Town Center  •  . idle villager  •  P pause  •  F1 help",
-            16.0,
-            by + 46.0,
+            16.0 * s,
+            by + 46.0 * s,
             15.0,
             Color::new(0.55, 0.52, 0.45, 1.0),
         );
     }
 
     // Minimap.
-    let mm = Rect::new(w - 164.0, y0 + 9.0, 150.0, 150.0);
-    if let Some(pos) = draw_minimap(g, cam, mm, mouse, clicked) {
+    let mm = 150.0f32.min(bottom_h() - 18.0);
+    let mmr = Rect::new(w - 14.0 - mm, y0 + (bottom_h() - mm) / 2.0, mm, mm);
+    if let Some(pos) = draw_minimap(g, cam, mmr, mouse, clicked) {
         actions.push(UiAction::JumpCamera(pos));
     }
 }
 
 fn draw_selection_info(g: &Game, pos: Vec2) {
+    let s = hud_scale();
     let sel = g.selected_entities();
     if sel.is_empty() {
-        draw_text("Nothing selected", pos.x, pos.y + 18.0, 20.0, parchment());
+        hud_text("Nothing selected", pos.x, pos.y + 18.0 * s, 20.0, parchment());
         return;
     }
     let first = sel[0];
@@ -631,17 +673,17 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
     } else {
         stats(first.kind).name.to_string()
     };
-    draw_text(&name, pos.x, pos.y + 18.0, 20.0, parchment());
+    hud_text(&name, pos.x, pos.y + 18.0 * s, 20.0, parchment());
 
     let owner_txt = match first.owner {
         Some(o) if o == g.player => "Your empire".to_string(),
         Some(_) => "Enemy".to_string(),
         None => "Resource".to_string(),
     };
-    draw_text(
+    hud_text(
         &owner_txt,
-        pos.x + 220.0,
-        pos.y + 18.0,
+        pos.x + 220.0 * s,
+        pos.y + 18.0 * s,
         15.0,
         Color::new(0.7, 0.66, 0.55, 1.0),
     );
@@ -652,10 +694,10 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
             .resource()
             .map(|r| r.name())
             .unwrap_or("Resource");
-        draw_text(
+        hud_text(
             &format!("{} remaining: {}", res, first.amount),
             pos.x,
-            pos.y + 40.0,
+            pos.y + 40.0 * s,
             15.0,
             Color::new(0.8, 0.78, 0.66, 1.0),
         );
@@ -664,16 +706,16 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
         let f = first.hp_frac();
         draw_rectangle(
             pos.x,
-            pos.y + 28.0,
-            190.0,
-            10.0,
+            pos.y + 28.0 * s,
+            190.0 * s,
+            10.0 * s,
             Color::new(0.05, 0.04, 0.03, 1.0),
         );
         draw_rectangle(
             pos.x,
-            pos.y + 28.0,
-            190.0 * f,
-            10.0,
+            pos.y + 28.0 * s,
+            190.0 * s * f,
+            10.0 * s,
             if f > 0.6 {
                 Color::new(0.35, 0.75, 0.32, 1.0)
             } else if f > 0.3 {
@@ -682,20 +724,20 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                 Color::new(0.85, 0.25, 0.2, 1.0)
             },
         );
-        draw_text(
+        hud_text(
             &format!("{:.0} / {:.0}", first.hp, first.max_hp),
-            pos.x + 198.0,
-            pos.y + 38.0,
+            pos.x + 198.0 * s,
+            pos.y + 38.0 * s,
             13.0,
             Color::new(0.8, 0.78, 0.68, 1.0),
         );
         if first.carry > 0 {
             if let Some(res) = first.carry_res {
-                res_icon(res, vec2(pos.x + 260.0, pos.y + 33.0), 5.0);
-                draw_text(
+                res_icon(res, vec2(pos.x + 260.0 * s, pos.y + 33.0 * s), 5.0 * s);
+                hud_text(
                     &format!("Carrying {}", first.carry),
-                    pos.x + 272.0,
-                    pos.y + 38.0,
+                    pos.x + 272.0 * s,
+                    pos.y + 38.0 * s,
                     13.0,
                     Color::new(0.8, 0.78, 0.68, 1.0),
                 );
@@ -703,21 +745,21 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
         }
         // Production queue.
         if !first.queue.is_empty() {
-            let mut qx = pos.x + 330.0;
+            let mut qx = pos.x + 330.0 * s;
             for q in &first.queue {
-                let r = Rect::new(qx, pos.y + 24.0, 22.0, 22.0);
+                let r = Rect::new(qx, pos.y + 24.0 * s, 22.0 * s, 22.0 * s);
                 draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.12, 0.10, 0.07, 1.0));
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.5, 0.4, 0.2, 1.0));
                 let prog = 1.0 - (q.remaining / q.total).clamp(0.0, 1.0);
-                draw_rectangle(r.x, r.y + r.h - 4.0, r.w * prog, 4.0, gold());
+                draw_rectangle(r.x, r.y + r.h - 4.0 * s, r.w * prog, 4.0 * s, gold());
                 center_text(
                     &stats(q.kind).name.chars().next().unwrap_or('?').to_string(),
                     r.x + r.w / 2.0,
-                    r.y + 16.0,
-                    13.0,
+                    r.y + 16.0 * s,
+                    13.0 * s,
                     parchment(),
                 );
-                qx += 26.0;
+                qx += 26.0 * s;
             }
         }
     }
@@ -728,16 +770,16 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
         let f = (p.age_elapsed / p.age_total).clamp(0.0, 1.0);
         draw_rectangle(
             pos.x,
-            pos.y + 44.0,
-            190.0,
-            6.0,
+            pos.y + 44.0 * s,
+            190.0 * s,
+            6.0 * s,
             Color::new(0.05, 0.04, 0.03, 1.0),
         );
-        draw_rectangle(pos.x, pos.y + 44.0, 190.0 * f, 6.0, gold());
-        draw_text(
+        draw_rectangle(pos.x, pos.y + 44.0 * s, 190.0 * s * f, 6.0 * s, gold());
+        hud_text(
             &format!("Advancing to {}…", target.name()),
-            pos.x + 198.0,
-            pos.y + 51.0,
+            pos.x + 198.0 * s,
+            pos.y + 51.0 * s,
             13.0,
             gold(),
         );
@@ -1543,6 +1585,8 @@ pub fn draw_help() {
         "Ctrl/ Cmd + 1-9       assign control group",
         "1-9 (tap twice)       select group (and jump camera)",
         "WASD / arrows / edge  pan camera",
+        "Shift + WASD/arrows   pan faster",
+        "Ctrl + = / Ctrl + -   HUD text size",
         "Space + drag          pan the map",
         "Mouse wheel           zoom",
         "H                     select all Town Centers",
@@ -1576,4 +1620,21 @@ pub fn draw_help() {
         14.0,
         Color::new(0.7, 0.66, 0.55, 1.0),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_scale_is_clamped_and_roundtrips() {
+        set_hud_scale(1.3);
+        assert!((hud_scale() - 1.3).abs() < 0.01);
+        assert!((top_bar_h() - 36.0 * 1.3).abs() < 0.1);
+        set_hud_scale(2.0);
+        assert!((hud_scale() - 1.5).abs() < 0.01);
+        set_hud_scale(0.1);
+        assert!((hud_scale() - 1.0).abs() < 0.01);
+        set_hud_scale(1.0);
+    }
 }

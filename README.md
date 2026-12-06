@@ -19,7 +19,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - **Campaign with six missions** (conquest, survival and economy objectives), progressive unlocking and a level-select screen, plus skirmish on a chosen map.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens. The alarm notices when your buildings are under attack.
 - In-game Escape menu: resume, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
-- Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select and Shift-additive selection.
+- Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select, Shift-additive selection and an adjustable HUD text size (Ctrl + = / Ctrl + -).
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
 - Procedurally synthesised sound effects (selection, commands, chopping, building, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) with a mute toggle – no audio files needed.
 - Deterministic world generation from a seed (so tests are reproducible).
@@ -52,6 +52,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Right click | Context command: move, gather, attack, build, set rally |
 | WASD / arrows / screen edge | Pan camera |
 | Shift + WASD / arrows | Pan the camera faster |
+| Ctrl + = / Ctrl + - | Increase / decrease HUD text size |
 | Mouse wheel | Zoom |
 | H | Select all Town Centers |
 | `.` | Cycle idle villagers |
@@ -119,7 +120,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-48 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining and a 5-minute soak simulation.
+49 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling and a 5-minute soak simulation.
 
 ## Prior art
 
