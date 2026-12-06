@@ -21,9 +21,10 @@ pub enum SfxEvent {
     Error,
     Deposit,
     Alert,
+    Attack,
 }
 
-pub const SFX_COUNT: usize = 15;
+pub const SFX_COUNT: usize = 16;
 
 impl SfxEvent {
     pub const ALL: [SfxEvent; SFX_COUNT] = [
@@ -42,6 +43,7 @@ impl SfxEvent {
         SfxEvent::Error,
         SfxEvent::Deposit,
         SfxEvent::Alert,
+        SfxEvent::Attack,
     ];
 
     pub fn idx(self) -> usize {
@@ -57,6 +59,7 @@ impl SfxEvent {
             SfxEvent::Arrow => 0.09,
             SfxEvent::Click => 0.05,
             SfxEvent::Alert => 1.0,
+            SfxEvent::Attack => 2.5,
             _ => 0.02,
         }
     }
@@ -78,6 +81,7 @@ impl SfxEvent {
             SfxEvent::Error => 0.45,
             SfxEvent::Deposit => 0.4,
             SfxEvent::Alert => 0.55,
+            SfxEvent::Attack => 0.42,
         }
     }
 }
@@ -244,16 +248,28 @@ fn samples_for(ev: SfxEvent) -> Vec<f32> {
             finish(b)
         }
         SfxEvent::Melee => {
-            let mut b = empty(0.16);
-            tone(&mut b, 0.0, 0.08, 0.0, 0.0, 0.42, Wave::Noise);
-            tone(&mut b, 0.0, 0.12, 1400.0, 500.0, 0.14, Wave::Sine);
-            tone(&mut b, 0.0, 0.1, 180.0, 110.0, 0.3, Wave::Sine);
+            let mut b = empty(0.24);
+            // Impact transient.
+            tone(&mut b, 0.0, 0.045, 0.0, 0.0, 0.40, Wave::Noise);
+            // Metallic ring: inharmonic partials, each a touch later.
+            for (k, f) in [2350.0f32, 3170.0, 4420.0].iter().enumerate() {
+                let s = k as f32 * 0.004;
+                tone(&mut b, s, 0.16 - s, *f, *f * 0.82, 0.075, Wave::Sine);
+            }
+            // Blade "schwing".
+            tone(&mut b, 0.01, 0.12, 1800.0, 900.0, 0.06, Wave::Triangle);
+            // Body thud.
+            tone(&mut b, 0.0, 0.11, 160.0, 75.0, 0.30, Wave::Sine);
             finish(b)
         }
         SfxEvent::Arrow => {
-            let mut b = empty(0.16);
-            tone(&mut b, 0.0, 0.11, 0.0, 0.0, 0.28, Wave::Noise);
-            tone(&mut b, 0.0, 0.1, 1200.0, 300.0, 0.1, Wave::Sine);
+            let mut b = empty(0.2);
+            // Bowstring twang.
+            tone(&mut b, 0.0, 0.07, 240.0, 150.0, 0.18, Wave::Triangle);
+            // Release whoosh.
+            tone(&mut b, 0.0, 0.14, 0.0, 0.0, 0.20, Wave::Noise);
+            // Fletching hiss trailing off.
+            tone(&mut b, 0.02, 0.16, 1100.0, 260.0, 0.055, Wave::Sine);
             finish(b)
         }
         SfxEvent::Train => {
@@ -311,9 +327,21 @@ fn samples_for(ev: SfxEvent) -> Vec<f32> {
             finish(b)
         }
         SfxEvent::Alert => {
-            let mut b = empty(0.55);
-            tone(&mut b, 0.0, 0.2, 330.0, 330.0, 0.26, Wave::Square);
-            tone(&mut b, 0.24, 0.24, 262.0, 262.0, 0.22, Wave::Square);
+            let mut b = empty(0.9);
+            // The classic two-note warning horn.
+            for (start, f) in [(0.0f32, 311.13f32), (0.32, 233.08)] {
+                tone(&mut b, start, 0.30, f * 0.94, f, 0.20, Wave::Square);
+                tone(&mut b, start, 0.30, f, f * 0.98, 0.10, Wave::Triangle);
+                tone(&mut b, start, 0.30, f * 0.5, f * 0.5, 0.12, Wave::Sine);
+            }
+            finish(b)
+        }
+        SfxEvent::Attack => {
+            let mut b = empty(0.4);
+            // A short, urgent horn stab for "your units are under attack".
+            tone(&mut b, 0.0, 0.28, 220.0, 330.0, 0.18, Wave::Square);
+            tone(&mut b, 0.0, 0.28, 440.0, 660.0, 0.07, Wave::Triangle);
+            tone(&mut b, 0.0, 0.1, 0.0, 0.0, 0.18, Wave::Noise);
             finish(b)
         }
     }

@@ -1246,11 +1246,16 @@ impl Game {
                 self.kills += 1;
             }
         }
-        // Warn once per building every few seconds, like the classic "under
+        // Warn once per target every few seconds, like the classic "under
         // attack" alarm, instead of spamming a notice for every arrow.
-        if target_owner == Some(self.player) && was_complete_building && !was_recently_hit {
-            self.notify(format!("Your {} is under attack!", target_kind.name()));
-            self.play_sfx(SfxEvent::Alert);
+        if target_owner == Some(self.player) && !was_recently_hit {
+            if was_complete_building {
+                self.notify(format!("Your {} is under attack!", target_kind.name()));
+                self.play_sfx(SfxEvent::Alert);
+            } else if target_kind.is_unit() {
+                self.notify("Your units are under attack!");
+                self.play_sfx(SfxEvent::Attack);
+            }
         }
     }
 

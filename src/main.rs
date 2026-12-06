@@ -448,7 +448,10 @@ fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
     }
     if sx != 0.0 || sy != 0.0 {
         let world_dir = Camera::un_iso(vec2(sx, sy));
-        let speed = 420.0;
+        // Hold Shift to sweep across the map quickly.
+        let shift =
+            is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        let speed = if shift { 1050.0 } else { 420.0 };
         cam.center += world_dir * speed * dt / cam.zoom;
     }
 }

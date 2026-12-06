@@ -21,7 +21,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - In-game Escape menu: resume, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select and Shift-additive selection.
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
-- Procedurally synthesised sound effects (selection, commands, chopping, building, combat, training, age-ups, alarms, victory/defeat) with a mute toggle – no audio files needed.
+- Procedurally synthesised sound effects (selection, commands, chopping, building, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) with a mute toggle – no audio files needed.
 - Deterministic world generation from a seed (so tests are reproducible).
 
 ## Requirements
@@ -51,6 +51,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | 1-9 (tap twice) | Select control group (and centre camera) |
 | Right click | Context command: move, gather, attack, build, set rally |
 | WASD / arrows / screen edge | Pan camera |
+| Shift + WASD / arrows | Pan the camera faster |
 | Mouse wheel | Zoom |
 | H | Select all Town Centers |
 | `.` | Cycle idle villagers |
