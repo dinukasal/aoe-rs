@@ -1,0 +1,615 @@
+//! HUD, menus and overlays.
+
+use macroquad::prelude::*;
+
+use crate::entity::*;
+use crate::game::{Game, Outcome};
+use crate::util::{
+    Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub enum UiAction {
+    Train(Kind),
+    Build(Kind),
+    AdvanceAge,
+    Stop,
+    Speed(f32),
+    Pause,
+    JumpCamera(Vec2),
+}
+
+pub const TOP_BAR_H: f32 = 36.0;
+pub const BOTTOM_H: f32 = 168.0;
+
+pub fn mouse_over_ui(p: Vec2) -> bool {
+    p.y <= TOP_BAR_H || p.y >= screen_height() - BOTTOM_H
+}
+
+fn contains(r: Rect, p: Vec2) -> bool {
+    p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+}
+
+fn center_text(text: &str, cx: f32, y: f32, size: f32, color: Color) {
+    let w = measure_text(text, None, size as u16, 1.0).width;
+    draw_text(text, cx - w / 2.0, y, size, color);
+}
+
+fn res_icon(res: Res, p: Vec2, s: f32) {
+    match res {
+        Res::Food => {
+            draw_circle(p.x, p.y, s, Color::new(0.76, 0.30, 0.26, 1.0));
+            draw_line(p.x - s, p.y + s * 0.6, p.x + s, p.y - s * 0.6, s * 0.5, Color::new(0.92, 0.86, 0.75, 1.0));
+        }
+        Res::Wood => {
+            draw_rectangle(p.x - s * 0.35, p.y - s * 0.2, s * 0.7, s * 1.2, Color::new(0.42, 0.28, 0.16, 1.0));
+            draw_triangle(
+                vec2(p.x - s, p.y - s * 0.1),
+                vec2(p.x + s, p.y - s * 0.1),
+                vec2(p.x, p.y - s * 1.5),
+                Color::new(0.30, 0.58, 0.28, 1.0),
+            );
+        }
+        Res::Gold => {
+            draw_circle(p.x, p.y, s, Color::new(0.92, 0.76, 0.22, 1.0));
+            draw_circle_lines(p.x, p.y, s, 1.0, Color::new(0.65, 0.50, 0.10, 1.0));
+            draw_circle(p.x - s * 0.3, p.y - s * 0.3, s * 0.3, Color::new(1.0, 0.92, 0.55, 1.0));
+        }
+        Res::Stone => {
+            draw_triangle(
+                vec2(p.x - s, p.y + s * 0.8),
+                vec2(p.x + s, p.y + s * 0.8),
+                vec2(p.x, p.y - s),
+                Color::new(0.62, 0.62, 0.60, 1.0),
+            );
+        }
+    }
+}
+
+fn cost_text(cost: &[u32; 4]) -> String {
+    let mut parts = Vec::new();
+    let letters = ["F", "W", "G", "S"];
+    for i in 0..4 {
+        if cost[i] > 0 {
+            parts.push(format!("{}{}", cost[i], letters[i]));
+        }
+    }
+    parts.join(" ")
+}
+
+fn draw_btn(
+    r: Rect,
+    title: &str,
+    hot: &str,
+    cost: &[u32; 4],
+    enabled: bool,
+    mouse: Vec2,
+    clicked: bool,
+) -> bool {
+    let hover = contains(r, mouse);
+    let bg = if !enabled {
+        Color::new(0.16, 0.12, 0.09, 1.0)
+    } else if hover {
+        Color::new(0.32, 0.26, 0.16, 1.0)
+    } else {
+        Color::new(0.22, 0.18, 0.12, 1.0)
+    };
+    draw_rectangle(r.x, r.y, r.w, r.h, bg);
+    let border = if hover && enabled { gold() } else { Color::new(0.42, 0.35, 0.22, 1.0) };
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.5, border);
+
+    let fg = if enabled { parchment() } else { Color::new(0.5, 0.45, 0.38, 1.0) };
+    center_text(title, r.x + r.w / 2.0, r.y + 22.0, 15.0, fg);
+    draw_text(hot, r.x + 5.0, r.y + 13.0, 11.0, Color::new(0.75, 0.65, 0.4, 1.0));
+    if !cost.iter().all(|c| *c == 0) {
+        center_text(
+            &cost_text(cost),
+            r.x + r.w / 2.0,
+            r.y + r.h - 7.0,
+            11.0,
+            if enabled { Color::new(0.78, 0.74, 0.62, 1.0) } else { Color::new(0.6, 0.3, 0.25, 1.0) },
+        );
+    }
+    hover && clicked && enabled
+}
+
+// ---------------------------------------------------------------------------
+// In-game HUD
+// ---------------------------------------------------------------------------
+
+pub fn draw_ui(g: &Game, cam: &IsoCamera) -> Vec<UiAction> {
+    let mouse: Vec2 = mouse_position().into();
+    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mut actions = Vec::new();
+
+    draw_top_bar(g, mouse, clicked, &mut actions);
+    draw_notices(g);
+    draw_bottom_panel(g, cam, mouse, clicked, &mut actions);
+
+    actions
+}
+
+fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction>) {
+    let w = screen_width();
+    draw_rectangle(0.0, 0.0, w, TOP_BAR_H, Color::new(0.10, 0.08, 0.05, 0.97));
+    draw_line(0.0, TOP_BAR_H, w, TOP_BAR_H, 2.0, Color::new(0.45, 0.36, 0.18, 1.0));
+
+    let p = &g.players[g.player as usize];
+    let mut x = 14.0;
+    for res in Res::ALL {
+        res_icon(res, vec2(x + 7.0, 19.0), 6.0);
+        draw_text(&p.amount(res).to_string(), x + 20.0, 24.0, 18.0, parchment());
+        x += 88.0;
+    }
+
+    let pop = g.population(g.player);
+    let cap = g.pop_cap(g.player);
+    draw_text(&format!("Pop {pop}/{cap}"), x, 24.0, 18.0, parchment());
+    x += 92.0;
+    draw_text(p.age.name(), x, 24.0, 18.0, gold());
+
+    // Right side: clock + speed + pause.
+    let mut rx = w - 10.0;
+    let pause_rect = Rect::new(rx - 30.0, 7.0, 30.0, 22.0);
+    if small_btn(pause_rect, if g.paused { ">" } else { "||" }, g.paused, mouse, clicked) {
+        actions.push(UiAction::Pause);
+    }
+    rx -= 36.0;
+    for s in [3.0f32, 2.0, 1.0] {
+        let r = Rect::new(rx - 30.0, 7.0, 28.0, 22.0);
+        if small_btn(r, &format!("{}x", s as i32), (g.speed - s).abs() < 0.01, mouse, clicked) {
+            actions.push(UiAction::Speed(s));
+        }
+        rx -= 32.0;
+    }
+    let clock = g.clock();
+    let cw = measure_text(&clock, None, 16, 1.0).width;
+    draw_text(&clock, rx - cw - 8.0, 24.0, 16.0, Color::new(0.75, 0.72, 0.62, 1.0));
+}
+
+fn small_btn(r: Rect, label: &str, active: bool, mouse: Vec2, clicked: bool) -> bool {
+    let hover = contains(r, mouse);
+    let bg = if active {
+        Color::new(0.40, 0.32, 0.14, 1.0)
+    } else if hover {
+        Color::new(0.28, 0.23, 0.14, 1.0)
+    } else {
+        Color::new(0.18, 0.15, 0.10, 1.0)
+    };
+    draw_rectangle(r.x, r.y, r.w, r.h, bg);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.45, 0.38, 0.22, 1.0));
+    center_text(label, r.x + r.w / 2.0, r.y + 16.0, 14.0, parchment());
+    hover && clicked
+}
+
+fn draw_notices(g: &Game) {
+    let mut y = TOP_BAR_H + 20.0;
+    for n in g.notices.iter().rev() {
+        let a = (n.ttl / 0.6).min(1.0);
+        let w = measure_text(&n.text, None, 16, 1.0).width + 24.0;
+        let cx = screen_width() / 2.0;
+        draw_rectangle(cx - w / 2.0, y - 15.0, w, 22.0, Color::new(0.05, 0.04, 0.03, 0.75 * a));
+        center_text(&n.text, cx, y, 16.0, Color::new(0.95, 0.88, 0.7, a));
+        y += 25.0;
+    }
+}
+
+fn draw_bottom_panel(
+    g: &Game,
+    cam: &IsoCamera,
+    mouse: Vec2,
+    clicked: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    let w = screen_width();
+    let h = screen_height();
+    let y0 = h - BOTTOM_H;
+    draw_rectangle(0.0, y0, w, BOTTOM_H, panel());
+    draw_line(0.0, y0, w, y0, 2.0, Color::new(0.45, 0.36, 0.18, 1.0));
+
+    draw_selection_info(g, vec2(14.0, y0 + 10.0));
+
+    // Commands.
+    let mut bx = 14.0;
+    let by = y0 + 78.0;
+    let bw = 84.0;
+    let bh = 52.0;
+    let gap = 6.0;
+    let p = &g.players[g.player as usize];
+
+    if let Some(primary) = g.primary_selected() {
+        if primary.owner == Some(g.player) {
+            match primary.kind {
+                Kind::Villager => {
+                    for (kind, hot) in [(Kind::House, "Q"), (Kind::Barracks, "W"), (Kind::TownCenter, "E")] {
+                        let s = stats(kind);
+                        let enabled = p.can_afford(&s.cost);
+                        if draw_btn(Rect::new(bx, by, bw, bh), s.name, hot, &s.cost, enabled, mouse, clicked) {
+                            actions.push(UiAction::Build(kind));
+                        }
+                        bx += bw + gap;
+                    }
+                    if draw_btn(Rect::new(bx, by, bw, bh), "Stop", "X", &[0; 4], true, mouse, clicked) {
+                        actions.push(UiAction::Stop);
+                    }
+                }
+                Kind::TownCenter => {
+                    let s = stats(Kind::Villager);
+                    let enabled = p.can_afford(&s.cost)
+                        && g.population(g.player) + g.queued_pop(g.player) + s.pop <= g.pop_cap(g.player);
+                    if draw_btn(Rect::new(bx, by, bw, bh), "Villager", "Q", &s.cost, enabled, mouse, clicked) {
+                        actions.push(UiAction::Train(Kind::Villager));
+                    }
+                    bx += bw + gap;
+                    if let Some((cost, next)) = p.next_age() {
+                        let label = next.name().replace(" Age", "");
+                        let enabled = p.can_afford(&cost) && p.age_target.is_none();
+                        if draw_btn(Rect::new(bx, by, bw, bh), &label, "F", &cost, enabled, mouse, clicked) {
+                            actions.push(UiAction::AdvanceAge);
+                        }
+                    } else {
+                        draw_btn(Rect::new(bx, by, bw, bh), "Max Age", "F", &[0; 4], false, mouse, clicked);
+                    }
+                    bx += bw + gap;
+                }
+                Kind::Barracks => {
+                    for (kind, hot) in [(Kind::Militia, "Q"), (Kind::Archer, "W")] {
+                        let s = stats(kind);
+                        let enabled = p.can_afford(&s.cost)
+                            && g.population(g.player) + g.queued_pop(g.player) + s.pop <= g.pop_cap(g.player);
+                        if draw_btn(Rect::new(bx, by, bw, bh), s.name, hot, &s.cost, enabled, mouse, clicked) {
+                            actions.push(UiAction::Train(kind));
+                        }
+                        bx += bw + gap;
+                    }
+                }
+                _ => {}
+            }
+            if primary.kind.is_unit() && primary.kind != Kind::Villager {
+                if draw_btn(Rect::new(bx, by, bw, bh), "Stop", "X", &[0; 4], true, mouse, clicked) {
+                    actions.push(UiAction::Stop);
+                }
+            }
+        }
+    } else {
+        draw_text(
+            "Left-click to select  •  Drag to box-select  •  Right-click to command",
+            16.0,
+            by + 22.0,
+            17.0,
+            Color::new(0.76, 0.72, 0.62, 1.0),
+        );
+        draw_text(
+            "WASD / screen edge to pan  •  Wheel to zoom  •  H Town Center  •  E idle villager  •  P pause  •  F1 help",
+            16.0,
+            by + 46.0,
+            15.0,
+            Color::new(0.55, 0.52, 0.45, 1.0),
+        );
+    }
+
+    // Minimap.
+    let mm = Rect::new(w - 164.0, y0 + 9.0, 150.0, 150.0);
+    if let Some(pos) = draw_minimap(g, cam, mm, mouse, clicked) {
+        actions.push(UiAction::JumpCamera(pos));
+    }
+}
+
+fn draw_selection_info(g: &Game, pos: Vec2) {
+    let sel = g.selected_entities();
+    if sel.is_empty() {
+        draw_text("Nothing selected", pos.x, pos.y + 18.0, 20.0, parchment());
+        return;
+    }
+    let first = sel[0];
+    let name = if sel.len() > 1 {
+        format!("{}  x{}", stats(first.kind).name, sel.len())
+    } else {
+        stats(first.kind).name.to_string()
+    };
+    draw_text(&name, pos.x, pos.y + 18.0, 20.0, parchment());
+
+    let owner_txt = match first.owner {
+        Some(o) if o == g.player => "Your empire".to_string(),
+        Some(_) => "Enemy".to_string(),
+        None => "Resource".to_string(),
+    };
+    draw_text(&owner_txt, pos.x + 220.0, pos.y + 18.0, 15.0, Color::new(0.7, 0.66, 0.55, 1.0));
+
+    if first.kind.is_resource() {
+        let res = first.kind.resource().map(|r| r.name()).unwrap_or("Resource");
+        draw_text(
+            &format!("{} remaining: {}", res, first.amount),
+            pos.x,
+            pos.y + 40.0,
+            15.0,
+            Color::new(0.8, 0.78, 0.66, 1.0),
+        );
+    } else {
+        // HP bar.
+        let f = first.hp_frac();
+        draw_rectangle(pos.x, pos.y + 28.0, 190.0, 10.0, Color::new(0.05, 0.04, 0.03, 1.0));
+        draw_rectangle(
+            pos.x,
+            pos.y + 28.0,
+            190.0 * f,
+            10.0,
+            if f > 0.6 {
+                Color::new(0.35, 0.75, 0.32, 1.0)
+            } else if f > 0.3 {
+                Color::new(0.9, 0.7, 0.25, 1.0)
+            } else {
+                Color::new(0.85, 0.25, 0.2, 1.0)
+            },
+        );
+        draw_text(
+            &format!("{:.0} / {:.0}", first.hp, first.max_hp),
+            pos.x + 198.0,
+            pos.y + 38.0,
+            13.0,
+            Color::new(0.8, 0.78, 0.68, 1.0),
+        );
+        if first.carry > 0 {
+            if let Some(res) = first.carry_res {
+                res_icon(res, vec2(pos.x + 260.0, pos.y + 33.0), 5.0);
+                draw_text(
+                    &format!("Carrying {}", first.carry),
+                    pos.x + 272.0,
+                    pos.y + 38.0,
+                    13.0,
+                    Color::new(0.8, 0.78, 0.68, 1.0),
+                );
+            }
+        }
+        // Production queue.
+        if !first.queue.is_empty() {
+            let mut qx = pos.x + 330.0;
+            for q in &first.queue {
+                let r = Rect::new(qx, pos.y + 24.0, 22.0, 22.0);
+                draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.12, 0.10, 0.07, 1.0));
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.5, 0.4, 0.2, 1.0));
+                let prog = 1.0 - (q.remaining / q.total).clamp(0.0, 1.0);
+                draw_rectangle(r.x, r.y + r.h - 4.0, r.w * prog, 4.0, gold());
+                center_text(
+                    &stats(q.kind).name.chars().next().unwrap_or('?').to_string(),
+                    r.x + r.w / 2.0,
+                    r.y + 16.0,
+                    13.0,
+                    parchment(),
+                );
+                qx += 26.0;
+            }
+        }
+    }
+
+    // Age progress.
+    let p = &g.players[g.player as usize];
+    if let Some(target) = p.age_target {
+        let f = (p.age_elapsed / p.age_total).clamp(0.0, 1.0);
+        draw_rectangle(pos.x, pos.y + 44.0, 190.0, 6.0, Color::new(0.05, 0.04, 0.03, 1.0));
+        draw_rectangle(pos.x, pos.y + 44.0, 190.0 * f, 6.0, gold());
+        draw_text(
+            &format!("Advancing to {}…", target.name()),
+            pos.x + 198.0,
+            pos.y + 51.0,
+            13.0,
+            gold(),
+        );
+    }
+}
+
+fn draw_minimap(
+    g: &Game,
+    cam: &IsoCamera,
+    r: Rect,
+    mouse: Vec2,
+    clicked: bool,
+) -> Option<Vec2> {
+    draw_rectangle(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0, Color::new(0.05, 0.04, 0.03, 1.0));
+    draw_rectangle_lines(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0, 1.5, Color::new(0.45, 0.36, 0.18, 1.0));
+    let cw = r.w / MAP_W as f32;
+    let ch = r.h / MAP_H as f32;
+    for y in 0..MAP_H {
+        for x in 0..MAP_W {
+            let explored = g.tile_explored(x, y);
+            let visible = g.tile_visible(x, y);
+            let col = if !explored {
+                Color::new(0.02, 0.02, 0.02, 1.0)
+            } else {
+                let base = match g.map.get(x, y) {
+                    crate::map::Terrain::Grass => Color::new(0.20, 0.32, 0.18, 1.0),
+                    crate::map::Terrain::Dirt => Color::new(0.30, 0.26, 0.18, 1.0),
+                    crate::map::Terrain::Water => Color::new(0.12, 0.24, 0.36, 1.0),
+                };
+                if visible {
+                    base
+                } else {
+                    Color::new(base.r * 0.55, base.g * 0.55, base.b * 0.55, 1.0)
+                }
+            };
+            draw_rectangle(r.x + x as f32 * cw, r.y + y as f32 * ch, cw + 0.4, ch + 0.4, col);
+        }
+    }
+    for e in &g.entities {
+        if e.dead {
+            continue;
+        }
+        let seen = e.owner == Some(g.player) || g.visible_at_pos(e.pos);
+        if !seen && !g.tile_explored(e.pos.x as i32, e.pos.y as i32) {
+            continue;
+        }
+        let px = r.x + e.pos.x / MAP_W as f32 * r.w;
+        let py = r.y + e.pos.y / MAP_H as f32 * r.h;
+        let (col, sz) = if let Some(o) = e.owner {
+            (g.players[o as usize].color, 2.2)
+        } else if e.kind.is_resource() {
+            (e.kind.resource().map(|x| x.color()).unwrap_or(gray()), 1.0)
+        } else {
+            (gray(), 1.0)
+        };
+        if seen || g.tile_explored(e.pos.x as i32, e.pos.y as i32) {
+            draw_rectangle(px - sz / 2.0, py - sz / 2.0, sz, sz, col);
+        }
+    }
+
+    // Viewport rectangle.
+    let a = cam.screen_to_world(vec2(0.0, 0.0));
+    let b = cam.screen_to_world(cam.viewport);
+    let min = vec2(a.x.min(b.x).clamp(0.0, MAP_W as f32), a.y.min(b.y).clamp(0.0, MAP_H as f32));
+    let max = vec2(a.x.max(b.x).clamp(0.0, MAP_W as f32), a.y.max(b.y).clamp(0.0, MAP_H as f32));
+    draw_rectangle_lines(
+        r.x + min.x / MAP_W as f32 * r.w,
+        r.y + min.y / MAP_H as f32 * r.h,
+        (max.x - min.x) / MAP_W as f32 * r.w,
+        (max.y - min.y) / MAP_H as f32 * r.h,
+        1.2,
+        Color::new(0.95, 0.92, 0.8, 0.85),
+    );
+
+    if contains(r, mouse) && clicked {
+        return Some(vec2(
+            (mouse.x - r.x) / r.w * MAP_W as f32,
+            (mouse.y - r.y) / r.h * MAP_H as f32,
+        ));
+    }
+    None
+}
+
+fn gray() -> Color {
+    Color::new(0.55, 0.55, 0.5, 1.0)
+}
+
+// ---------------------------------------------------------------------------
+// Menus & overlays
+// ---------------------------------------------------------------------------
+
+pub fn draw_menu() -> bool {
+    let w = screen_width();
+    let h = screen_height();
+    clear_background(Color::new(0.05, 0.09, 0.06, 1.0));
+
+    // Decorative terrain diamonds.
+    for y in 0..14 {
+        for x in 0..26 {
+            let p = vec2(x as f32 * 64.0 - 120.0, y as f32 * 32.0 + 10.0);
+            let c = if (x + y) % 5 == 0 {
+                Color::new(0.08, 0.14, 0.08, 1.0)
+            } else {
+                Color::new(0.06, 0.11, 0.06, 1.0)
+            };
+            draw_diamond(p, 32.0, 16.0, c);
+        }
+    }
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.02, 0.05, 0.03, 0.55));
+
+    center_text("AGE OF RUST", w / 2.0, h * 0.30, 86.0, gold());
+    center_text(
+        "A real-time strategy homage to Age of Empires, written in Rust",
+        w / 2.0,
+        h * 0.30 + 42.0,
+        22.0,
+        parchment(),
+    );
+
+    let mouse: Vec2 = mouse_position().into();
+    let clicked = is_mouse_button_released(MouseButton::Left);
+    let play = Rect::new(w / 2.0 - 110.0, h * 0.46, 220.0, 56.0);
+    let hover = contains(play, mouse);
+    draw_rectangle(play.x, play.y, play.w, play.h, if hover { Color::new(0.42, 0.33, 0.14, 1.0) } else { Color::new(0.26, 0.21, 0.11, 1.0) });
+    draw_rectangle_lines(play.x, play.y, play.w, play.h, 2.0, gold());
+    center_text("PLAY", w / 2.0, play.y + 38.0, 30.0, parchment());
+    let play_clicked = hover && clicked;
+
+    let lines = [
+        "Left-click select  •  drag box-select  •  right-click move / gather / attack",
+        "WASD or screen edge pan  •  mouse wheel zoom  •  H Town Center  •  E idle villager",
+        "P pause  •  F1 controls  •  gather food, wood, gold and stone to build an empire",
+        "Destroy the enemy Town Center to win. Protect your own.",
+    ];
+    for (i, l) in lines.iter().enumerate() {
+        center_text(l, w / 2.0, h * 0.62 + i as f32 * 26.0, 16.0, Color::new(0.72, 0.69, 0.58, 1.0));
+    }
+    center_text(
+        "Press Enter to start",
+        w / 2.0,
+        h - 40.0,
+        18.0,
+        Color::new(0.85, 0.78, 0.55, 1.0),
+    );
+
+    play_clicked || is_key_pressed(KeyCode::Enter)
+}
+
+pub fn draw_outcome(g: &Game) -> bool {
+    let w = screen_width();
+    let h = screen_height();
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.62));
+    let (title, col) = match g.outcome {
+        Some(Outcome::Victory) => ("VICTORY", gold()),
+        Some(Outcome::Defeat) => ("DEFEAT", Color::new(0.9, 0.3, 0.25, 1.0)),
+        None => return false,
+    };
+    center_text(title, w / 2.0, h * 0.38, 80.0, col);
+    center_text(
+        &format!("Game time {}  •  Units lost {}  •  Enemies slain {}", g.clock(), g.losses, g.kills),
+        w / 2.0,
+        h * 0.38 + 46.0,
+        20.0,
+        parchment(),
+    );
+    let mouse: Vec2 = mouse_position().into();
+    let clicked = is_mouse_button_released(MouseButton::Left);
+    let btn = Rect::new(w / 2.0 - 110.0, h * 0.55, 220.0, 52.0);
+    let hover = contains(btn, mouse);
+    draw_rectangle(btn.x, btn.y, btn.w, btn.h, if hover { Color::new(0.4, 0.32, 0.14, 1.0) } else { Color::new(0.25, 0.20, 0.11, 1.0) });
+    draw_rectangle_lines(btn.x, btn.y, btn.w, btn.h, 2.0, gold());
+    center_text("PLAY AGAIN", w / 2.0, btn.y + 34.0, 24.0, parchment());
+    (hover && clicked) || is_key_pressed(KeyCode::R)
+}
+
+pub fn draw_paused() {
+    let w = screen_width();
+    let h = screen_height();
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.45));
+    center_text("PAUSED", w / 2.0, h / 2.0, 56.0, gold());
+    center_text("Press P to resume", w / 2.0, h / 2.0 + 36.0, 20.0, parchment());
+}
+
+pub fn draw_help() {
+    let w = screen_width();
+    let h = screen_height();
+    let r = Rect::new(w / 2.0 - 330.0, h / 2.0 - 250.0, 660.0, 500.0);
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
+    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.09, 0.08, 0.06, 0.98));
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, gold());
+    center_text("CONTROLS", w / 2.0, r.y + 40.0, 30.0, gold());
+    let lines = [
+        "Left click            select unit / building",
+        "Drag                  box-select your units",
+        "Right click           move, gather, attack, build, set rally",
+        "Shift + click         add to selection",
+        "WASD / arrows / edge  pan camera",
+        "Mouse wheel           zoom",
+        "H                     select all Town Centers",
+        "E                     select an idle villager",
+        "Q / W / E             command-panel hotkeys",
+        "A then click          attack-move with soldiers",
+        "X                     stop selected units",
+        "Space                 centre on selection",
+        "P                     pause      M  mute      F1  this help",
+        "Esc                   cancel placement / clear selection",
+        "",
+        "Villagers gather food from berries, wood from trees,",
+        "gold and stone from mines, and drop it at the Town Center.",
+        "Build houses for population, barracks for soldiers,",
+        "and advance through the ages to strengthen your army.",
+        "",
+        "Destroy the enemy Town Center to win.",
+    ];
+    let mut y = r.y + 80.0;
+    for l in lines {
+        draw_text(l, r.x + 40.0, y, 16.0, parchment());
+        y += 22.0;
+    }
+    center_text("Press F1 or Esc to close", w / 2.0, r.y + r.h - 18.0, 14.0, Color::new(0.7, 0.66, 0.55, 1.0));
+}

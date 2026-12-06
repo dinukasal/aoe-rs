@@ -1,0 +1,225 @@
+//! A simple computer opponent: manages its economy, construction, army and attacks.
+
+use macroquad::prelude::*;
+
+use crate::entity::{Kind, Res, TaskKind};
+use crate::game::{Command, Game};
+use crate::util::Rng;
+
+#[derive(Clone, Copy, Debug)]
+pub struct AiState {
+    think: f32,
+    wave: u32,
+    attack_timer: f32,
+    age_timer: f32,
+    rng: Rng,
+}
+
+impl Default for AiState {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
+impl AiState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            think: 1.0,
+            wave: 0,
+            attack_timer: 40.0,
+            age_timer: 30.0,
+            rng: Rng::new(seed.wrapping_add(0x51ED_2701)),
+        }
+    }
+
+    pub fn update(&mut self, g: &mut Game, dt: f32) {
+        if !g.players[1].is_ai {
+            return;
+        }
+        self.think -= dt;
+        self.attack_timer -= dt;
+        self.age_timer -= dt;
+        if self.think > 0.0 {
+            return;
+        }
+        self.think = 0.9;
+
+        let owner = 1u32;
+
+        // --- Defence: if enemies are close to the base, send the idle army.
+        let tcs = g.buildings_of(owner, Kind::TownCenter);
+        if let Some(tc) = tcs.first().copied() {
+            if let Some(tp) = g.entity(tc).map(|e| e.pos) {
+                if let Some(enemy) = g.find_enemy_near(tp, 9.0, owner) {
+                    let defenders: Vec<u32> = g
+                        .entities
+                        .iter()
+                        .filter(|e| {
+                            !e.dead
+                                && e.owner == Some(owner)
+                                && e.kind.is_military()
+                                && !matches!(e.task.kind, TaskKind::Attack)
+                        })
+                        .map(|e| e.id)
+                        .collect();
+                    if !defenders.is_empty() {
+                        g.issue_command(&defenders, Command::Attack(enemy), owner);
+                    }
+                }
+            }
+        }
+
+        // --- Idle villagers go back to work.
+        let villagers = g.units_of(owner, Kind::Villager);
+        for v in &villagers {
+            if g.entity(*v)
+                .map(|e| e.task.kind == TaskKind::Idle)
+                .unwrap_or(false)
+            {
+                self.assign_villager(g, *v);
+            }
+        }
+
+        // --- Housing.
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        let pop = g.population(owner);
+        let cap = g.pop_cap(owner);
+        let houses = g.buildings_of(owner, Kind::House).len();
+        if cap - pop <= 2
+            && wood >= 30
+            && !g.has_foundation(owner, Kind::House)
+            && houses < 16
+        {
+            self.build(g, Kind::House);
+        }
+
+        // --- Barracks.
+        if g.buildings_of(owner, Kind::Barracks).is_empty()
+            && !g.has_foundation(owner, Kind::Barracks)
+            && wood >= 175
+        {
+            self.build(g, Kind::Barracks);
+        }
+
+        // --- Villagers.
+        if villagers.len() < 14 {
+            if let Some(tc) = tcs.first().copied() {
+                g.train(tc, Kind::Villager);
+            }
+        }
+
+        // --- Army.
+        for b in g.buildings_of(owner, Kind::Barracks) {
+            if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
+                if self.rng.chance(0.4) {
+                    g.train(b, Kind::Archer);
+                } else {
+                    g.train(b, Kind::Militia);
+                }
+            }
+        }
+
+        // --- Ages.
+        if self.age_timer <= 0.0 {
+            self.age_timer = 24.0;
+            if let Some(tc) = tcs.first().copied() {
+                g.advance_age(tc);
+            }
+        }
+
+        // --- Attack waves.
+        let army: Vec<u32> = g
+            .entities
+            .iter()
+            .filter(|e| {
+                !e.dead
+                    && e.owner == Some(owner)
+                    && e.kind.is_military()
+                    && matches!(e.task.kind, TaskKind::Idle | TaskKind::Move)
+            })
+            .map(|e| e.id)
+            .collect();
+        let threshold = 6 + self.wave * 3;
+        if army.len() as u32 >= threshold && self.attack_timer <= 0.0 {
+            if let Some(target) = g.player_tc_pos() {
+                g.issue_command(&army, Command::AttackMove(target), owner);
+                self.wave += 1;
+                self.attack_timer = 35.0;
+            }
+        }
+    }
+
+    fn assign_villager(&mut self, g: &mut Game, vid: u32) {
+        let pos = match g.entity(vid) {
+            Some(e) => e.pos,
+            None => return,
+        };
+        let mut food = 0;
+        let mut wood = 0;
+        let mut gold = 0;
+        for v in g.units_of(1, Kind::Villager) {
+            if let Some(tid) = g.entity(v).and_then(|e| e.task.target) {
+                if let Some(t) = g.entity(tid) {
+                    match t.kind.resource() {
+                        Some(Res::Food) => food += 1,
+                        Some(Res::Wood) => wood += 1,
+                        Some(Res::Gold) => gold += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let want = if food < 4 {
+            Res::Food
+        } else if wood < 5 {
+            Res::Wood
+        } else if gold < 2 {
+            Res::Gold
+        } else {
+            Res::Wood
+        };
+        let target = nearest_resource(g, pos, Some(want))
+            .or_else(|| nearest_resource(g, pos, None));
+        if let Some(tid) = target {
+            g.issue_command(&[vid], Command::Gather(tid), 1);
+        }
+    }
+
+    fn build(&mut self, g: &mut Game, kind: Kind) {
+        let Some(tc) = g.buildings_of(1, Kind::TownCenter).first().copied() else {
+            return;
+        };
+        let center = g.entity(tc).map(|e| e.pos).unwrap_or(vec2(32.0, 32.0));
+        if let Some(tile) = g.find_spot_near(kind, center) {
+            if let Some(fid) = g.place_building(kind, 1, tile) {
+                let builders: Vec<u32> = g
+                    .units_of(1, Kind::Villager)
+                    .into_iter()
+                    .filter(|v| {
+                        g.entity(*v)
+                            .map(|e| {
+                                matches!(e.task.kind, TaskKind::Idle | TaskKind::Gather)
+                            })
+                            .unwrap_or(false)
+                    })
+                    .take(2)
+                    .collect();
+                g.issue_command(&builders, Command::Build(fid), 1);
+            }
+        }
+    }
+}
+
+fn nearest_resource(g: &Game, pos: Vec2, want: Option<Res>) -> Option<u32> {
+    g.entities
+        .iter()
+        .filter(|e| {
+            !e.dead
+                && e.kind.is_resource()
+                && e.amount > 0
+                && want.map_or(true, |r| e.kind.resource() == Some(r))
+        })
+        .map(|e| (e.id, e.pos.distance_squared(pos)))
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .map(|(id, _)| id)
+}

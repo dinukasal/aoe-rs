@@ -1,0 +1,467 @@
+//! Age of Rust - an isometric RTS in the spirit of Age of Empires.
+
+mod ai;
+mod entity;
+mod game;
+mod map;
+mod player;
+mod render;
+mod sfx;
+mod ui;
+mod util;
+
+use macroquad::prelude::*;
+
+use entity::Kind;
+use game::{Command, Game};
+use sfx::{Sfx, SfxEvent};
+use ui::UiAction;
+use util::{Camera, MAP_H, MAP_W};
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Age of Rust".to_owned(),
+        window_width: 1280,
+        window_height: 800,
+        high_dpi: true,
+        window_resizable: true,
+        sample_count: 4,
+        ..Default::default()
+    }
+}
+
+fn random_seed() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x1234_5678);
+    t ^ 0x9E37_79B9_7F4A_7C15
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let smoke = std::env::var("AOE_SMOKE").is_ok();
+    let screenshot = std::env::var("AOE_SCREENSHOT").ok();
+    let mut game = Game::new(random_seed());
+    let mut sfx = Sfx::new().await;
+    let mut cam = Camera::new();
+    cam.center = game.bases[0];
+    let mut playing = smoke || screenshot.is_some();
+    let mut help = false;
+    let mut drag_start: Option<Vec2> = None;
+    let mut attack_move = false;
+    let mut frames = 0u32;
+
+    loop {
+        let dt = get_frame_time().min(0.05);
+        let mouse: Vec2 = mouse_position().into();
+        cam.viewport = vec2(screen_width(), screen_height());
+
+        if !playing {
+            if ui::draw_menu() {
+                sfx.play(SfxEvent::Click);
+                playing = true;
+            }
+        } else {
+            if is_key_pressed(KeyCode::M) {
+                let muted = sfx.toggle_mute();
+                game.notify(if muted { "Sound muted" } else { "Sound on" });
+            }
+            if is_key_pressed(KeyCode::F1) {
+                help = !help;
+            } else if help && is_key_pressed(KeyCode::Escape) {
+                help = false;
+            }
+
+            if !help {
+                pan_camera(&mut cam, dt, mouse);
+                zoom_camera(&mut cam, mouse);
+                cam.clamp();
+                game.mouse_world = cam.screen_to_world(mouse);
+
+                if is_key_pressed(KeyCode::P) {
+                    game.paused = !game.paused;
+                }
+                if !game.paused && game.outcome.is_none() {
+                    let steps = game.speed.round().max(1.0) as i32;
+                    for _ in 0..steps {
+                        game.update(dt);
+                    }
+                    handle_game_input(&mut game, &cam, mouse, &mut drag_start, &mut attack_move);
+                    handle_hotkeys(&mut game, &mut cam, &mut attack_move);
+                }
+            }
+
+            render::draw_game(&game, &cam);
+            if let Some(start) = drag_start {
+                render::draw_drag_box(start, mouse);
+            }
+            if attack_move {
+                draw_circle(mouse.x, mouse.y, 6.0, Color::new(0.9, 0.25, 0.2, 0.75));
+                draw_text("Attack-move", mouse.x + 12.0, mouse.y - 8.0, 16.0, Color::new(0.95, 0.85, 0.7, 1.0));
+            }
+
+            if help {
+                ui::draw_help();
+            } else {
+                let actions = ui::draw_ui(&game, &cam);
+                if !actions.is_empty() {
+                    sfx.play(SfxEvent::Click);
+                }
+                if game.outcome.is_none() {
+                    for a in actions {
+                        apply_ui(a, &mut game, &mut cam);
+                    }
+                }
+                if game.paused {
+                    ui::draw_paused();
+                }
+                if game.outcome.is_some() && ui::draw_outcome(&game) {
+                    sfx.play(SfxEvent::Click);
+                    game = Game::new(random_seed());
+                    cam = Camera::new();
+                    cam.center = game.bases[0];
+                    drag_start = None;
+                    attack_move = false;
+                }
+            }
+
+            for ev in game.drain_sounds() {
+                sfx.play(ev);
+            }
+        }
+
+        frames += 1;
+        if let Some(path) = &screenshot {
+            if frames == 25 {
+                let img = get_screen_data();
+                img.export_png(path);
+                std::process::exit(0);
+            }
+        }
+        if smoke && frames > 30 {
+            std::process::exit(0);
+        }
+        next_frame().await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+
+fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
+        sy -= 1.0;
+    }
+    if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
+        sy += 1.0;
+    }
+    if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
+        sx -= 1.0;
+    }
+    if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
+        sx += 1.0;
+    }
+    if !ui::mouse_over_ui(mouse) {
+        let edge = 10.0;
+        if mouse.x < edge {
+            sx -= 1.0;
+        }
+        if mouse.x > cam.viewport.x - edge {
+            sx += 1.0;
+        }
+        if mouse.y > ui::TOP_BAR_H + edge && mouse.y < cam.viewport.y - ui::BOTTOM_H - edge {
+            if mouse.y < ui::TOP_BAR_H + edge * 2.0 {
+                sy -= 1.0;
+            }
+            if mouse.y > cam.viewport.y - ui::BOTTOM_H - edge * 2.0 {
+                sy += 1.0;
+            }
+        }
+    }
+    if sx != 0.0 || sy != 0.0 {
+        let world_dir = Camera::un_iso(vec2(sx, sy));
+        let speed = 420.0;
+        cam.center += world_dir * speed * dt / cam.zoom;
+    }
+}
+
+fn zoom_camera(cam: &mut Camera, mouse: Vec2) {
+    let (_, wy) = mouse_wheel();
+    if wy.abs() > 0.001 {
+        let before = cam.screen_to_world(mouse);
+        cam.zoom = (cam.zoom * 1.12f32.powf(wy)).clamp(0.45, 2.6);
+        let after = cam.screen_to_world(mouse);
+        cam.center += before - after;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// World input
+// ---------------------------------------------------------------------------
+
+fn handle_game_input(
+    game: &mut Game,
+    cam: &Camera,
+    mouse: Vec2,
+    drag_start: &mut Option<Vec2>,
+    attack_move: &mut bool,
+) {
+    let over_ui = ui::mouse_over_ui(mouse);
+    let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+
+    if is_key_pressed(KeyCode::Escape) {
+        if game.placement.is_some() {
+            game.placement = None;
+        } else if *attack_move {
+            *attack_move = false;
+        } else {
+            game.selected.clear();
+        }
+    }
+
+    // Placement mode.
+    if let Some(kind) = game.placement {
+        if is_mouse_button_pressed(MouseButton::Right) {
+            game.placement = None;
+            return;
+        }
+        if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
+            let tile = game.placement_tile();
+            if let Some(fid) = game.place_building(kind, 0, tile) {
+                let builders: Vec<u32> = game
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        game.entity(*id)
+                            .map(|e| e.kind == Kind::Villager && e.owner == Some(0))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                game.issue_command(&builders, Command::Build(fid), 0);
+                if shift {
+                    game.placement = Some(kind);
+                } else {
+                    game.placement = None;
+                }
+            }
+        }
+        return;
+    }
+
+    // Attack-move pending.
+    if *attack_move {
+        if is_mouse_button_pressed(MouseButton::Right) {
+            *attack_move = false;
+        } else if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
+            let ids = game.selected.clone();
+            game.issue_command(&ids, Command::AttackMove(game.mouse_world), 0);
+            *attack_move = false;
+        }
+        return;
+    }
+
+    if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
+        *drag_start = Some(mouse);
+    }
+    if is_mouse_button_released(MouseButton::Left) {
+        if let Some(start) = drag_start.take() {
+            if !over_ui {
+                if start.distance(mouse) < 6.0 {
+                    game.click_select(game.mouse_world, cam, mouse, shift);
+                } else {
+                    let min = start.min(mouse);
+                    let size = (mouse - start).abs();
+                    game.box_select(Rect::new(min.x, min.y, size.x, size.y), cam, shift);
+                }
+            }
+        }
+    }
+    if is_mouse_button_pressed(MouseButton::Right) && !over_ui {
+        right_click(game, cam, mouse);
+    }
+}
+
+fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
+    let selected = game.selected.clone();
+    if selected.is_empty() {
+        return;
+    }
+    let target = game.pick(game.mouse_world, cam, mouse);
+
+    // Right-clicking the ground with a building selected sets its rally point.
+    let has_building = selected.iter().any(|id| {
+        game.entity(*id)
+            .map(|e| e.owner == Some(0) && e.kind.is_building())
+            .unwrap_or(false)
+    });
+    if has_building && target.is_none() {
+        for id in &selected {
+            game.set_rally(*id, game.mouse_world);
+        }
+        return;
+    }
+
+    let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
+        Some((tid, t)) if t.owner == Some(1) => Command::Attack(tid),
+        Some((tid, t)) if t.kind.is_resource() => Command::Gather(tid),
+        Some((tid, t)) if t.owner == Some(0) && t.is_foundation() => Command::Build(tid),
+        _ => Command::Move(game.mouse_world),
+    };
+    game.issue_command(&selected, cmd, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Hotkeys
+// ---------------------------------------------------------------------------
+
+fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
+    if is_key_pressed(KeyCode::X) {
+        let ids = game.selected.clone();
+        game.issue_command(&ids, Command::Stop, 0);
+    }
+    if is_key_pressed(KeyCode::A) {
+        let has_military = game.selected.iter().any(|id| {
+            game.entity(*id)
+                .map(|e| e.kind.is_military() && e.owner == Some(0))
+                .unwrap_or(false)
+        });
+        if has_military {
+            *attack_move = true;
+        }
+    }
+    if is_key_pressed(KeyCode::H) {
+        game.select_all_town_centers();
+        if let Some(c) = game.selection_center() {
+            cam.center = c;
+            cam.clamp();
+        }
+    }
+    if is_key_pressed(KeyCode::Period) {
+        if let Some(id) = game.select_idle_villager() {
+            if let Some(e) = game.entity(id) {
+                cam.center = e.pos;
+                cam.clamp();
+            }
+        }
+    }
+    if is_key_pressed(KeyCode::Space) {
+        if let Some(c) = game.selection_center() {
+            cam.center = c;
+            cam.clamp();
+        }
+    }
+
+    let (kind, owner) = match game.primary_selected() {
+        Some(e) => (e.kind, e.owner),
+        None => return,
+    };
+    if owner != Some(0) {
+        return;
+    }
+    match kind {
+        Kind::Villager => {
+            if is_key_pressed(KeyCode::Q) {
+                game.placement = Some(Kind::House);
+            }
+            if is_key_pressed(KeyCode::W) {
+                game.placement = Some(Kind::Barracks);
+            }
+            if is_key_pressed(KeyCode::E) {
+                game.placement = Some(Kind::TownCenter);
+            }
+        }
+        Kind::TownCenter => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(tc) = selected_ids_of(game, Kind::TownCenter).first().copied() {
+                    game.train(tc, Kind::Villager);
+                }
+            }
+            if is_key_pressed(KeyCode::F) {
+                if let Some(tc) = selected_ids_of(game, Kind::TownCenter).first().copied() {
+                    game.advance_age(tc);
+                }
+            }
+        }
+        Kind::Barracks => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::Militia);
+                }
+            }
+            if is_key_pressed(KeyCode::W) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::Archer);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn selected_ids_of(game: &Game, kind: Kind) -> Vec<u32> {
+    game.selected
+        .iter()
+        .copied()
+        .filter(|id| {
+            game.entity(*id)
+                .map(|e| e.kind == kind && e.owner == Some(0))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// UI actions
+// ---------------------------------------------------------------------------
+
+fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
+    match action {
+        UiAction::Train(kind) => {
+            let bids: Vec<u32> = game
+                .selected
+                .iter()
+                .copied()
+                .filter(|id| {
+                    game.entity(*id)
+                        .map(|e| {
+                            e.owner == Some(0)
+                                && e.is_complete_building()
+                                && matches!(e.kind, Kind::TownCenter | Kind::Barracks)
+                        })
+                        .unwrap_or(false)
+                })
+                .collect();
+            if let Some(b) = bids.first() {
+                game.train(*b, kind);
+            }
+        }
+        UiAction::Build(kind) => game.placement = Some(kind),
+        UiAction::AdvanceAge => {
+            if let Some(tc) = selected_ids_of(game, Kind::TownCenter).first().copied() {
+                game.advance_age(tc);
+            }
+        }
+        UiAction::Stop => {
+            let ids = game.selected.clone();
+            game.issue_command(&ids, Command::Stop, 0);
+        }
+        UiAction::Speed(s) => game.speed = s,
+        UiAction::Pause => game.paused = !game.paused,
+        UiAction::JumpCamera(p) => {
+            cam.center = p;
+            cam.clamp();
+        }
+    }
+}
+
+// Keep the map size constants referenced from this module for clarity.
+#[allow(dead_code)]
+fn map_extent() -> (i32, i32) {
+    (MAP_W, MAP_H)
+}

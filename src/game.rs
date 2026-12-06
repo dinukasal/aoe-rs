@@ -1,0 +1,2061 @@
+//! Core simulation: world generation, economy, combat, production and selection.
+
+use macroquad::prelude::*;
+
+use crate::ai::AiState;
+use crate::entity::*;
+use crate::map::{GameMap, Terrain};
+use crate::player::Player;
+use crate::sfx::SfxEvent;
+use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time, hash2, player_color};
+
+pub const CARRY_CAP: u32 = 10;
+pub const MAX_POP: u32 = 100;
+const GATHER_TIME: f32 = 0.8;
+const AGE_TIME: f32 = 25.0;
+
+// ---------------------------------------------------------------------------
+// Commands & small types
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub enum Command {
+    Move(Vec2),
+    Gather(u32),
+    Attack(u32),
+    AttackMove(Vec2),
+    Build(u32),
+    Stop,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Victory,
+    Defeat,
+}
+
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub text: String,
+    pub ttl: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Projectile {
+    pub pos: Vec2,
+    pub target: u32,
+    pub speed: f32,
+    pub attack: f32,
+    pub owner: u32,
+    pub ttl: f32,
+}
+
+// ---------------------------------------------------------------------------
+// Game
+// ---------------------------------------------------------------------------
+
+pub struct Game {
+    pub map: GameMap,
+    pub entities: Vec<Entity>,
+    pub players: Vec<Player>,
+    pub selected: Vec<u32>,
+    pub next_id: u32,
+    pub time: f32,
+
+    pub blocked: Vec<bool>,
+    blocked_dirty: bool,
+
+    pub visible: Vec<bool>,
+    pub explored: Vec<bool>,
+    vis_timer: f32,
+
+    pub projectiles: Vec<Projectile>,
+    pub notices: Vec<Notice>,
+    pub ai: AiState,
+    pub outcome: Option<Outcome>,
+    pub paused: bool,
+    pub speed: f32,
+
+    pub rng: Rng,
+    pub player: u32,
+    pub bases: [Vec2; 2],
+
+    // Input / view state owned here so rendering can read it.
+    pub placement: Option<Kind>,
+    pub mouse_world: Vec2,
+
+    pub kills: u32,
+    pub losses: u32,
+    pub sound_events: Vec<SfxEvent>,
+}
+
+impl Game {
+    pub fn new(seed: u64) -> Self {
+        let mut g = Self {
+            map: GameMap::new(),
+            entities: Vec::new(),
+            players: vec![
+                Player::new(0, player_color(0), false),
+                Player::new(1, player_color(1), true),
+            ],
+            selected: Vec::new(),
+            next_id: 1,
+            time: 0.0,
+            blocked: Vec::new(),
+            blocked_dirty: true,
+            visible: vec![false; (MAP_W * MAP_H) as usize],
+            explored: vec![false; (MAP_W * MAP_H) as usize],
+            vis_timer: 0.0,
+            projectiles: Vec::new(),
+            notices: Vec::new(),
+            ai: AiState::new(seed),
+            outcome: None,
+            paused: false,
+            speed: 1.0,
+            rng: Rng::new(seed),
+            player: 0,
+            bases: [Vec2::ZERO; 2],
+            placement: None,
+            mouse_world: Vec2::ZERO,
+            kills: 0,
+            losses: 0,
+            sound_events: Vec::new(),
+        };
+        g.generate(seed);
+        g.rebuild_blocked();
+        g.update_visibility();
+        g.selected = g.units_of(0, Kind::Villager).into_iter().take(3).collect();
+        g
+    }
+
+    // -----------------------------------------------------------------
+    // World generation
+    // -----------------------------------------------------------------
+
+    fn generate(&mut self, seed: u64) {
+        let mut rng = Rng::new(seed);
+
+        // A little terrain variation.
+        for _ in 0..18 {
+            let x = rng.range(2, MAP_W - 2);
+            let y = rng.range(2, MAP_H - 2);
+            let r = rng.range(1, 4);
+            self.paint_blob(x, y, r, Terrain::Dirt);
+        }
+
+        // Base positions are mirrored around the map centre.
+        let p0 = vec2(10.5, 51.5);
+        let p1 = mirror(p0);
+        self.bases = [p0, p1];
+
+        // Small water ponds, kept away from both bases.
+        let mut placed = 0;
+        let mut tries = 0;
+        while placed < 4 && tries < 120 {
+            tries += 1;
+            let x = rng.range(3, MAP_W - 3);
+            let y = rng.range(3, MAP_H - 3);
+            let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+            if p.distance(p0) < 11.0 || p.distance(p1) < 11.0 {
+                continue;
+            }
+            let r = rng.range(1, 3);
+            self.paint_blob(x, y, r, Terrain::Water);
+            let m = mirror(p);
+            self.paint_blob(m.x as i32, m.y as i32, r, Terrain::Water);
+            placed += 1;
+        }
+
+        // Flat, clear starting areas.
+        for b in self.bases {
+            self.clear_terrain_around(b, 5.0, Terrain::Grass);
+        }
+
+        // Town centres.
+        let tc0 = self.spawn_building_at_center(Kind::TownCenter, 0, p0, true);
+        let _tc1 = self.spawn_building_at_center(Kind::TownCenter, 1, p1, true);
+        if let Some(e) = self.entity_mut(tc0) {
+            e.rally = p0 + vec2(2.0, 1.0);
+        }
+        self.rebuild_blocked();
+
+        // Starting villagers (3 per player, like AoE).
+        for owner in 0..2u32 {
+            let b = self.bases[owner as usize];
+            for k in 0..3 {
+                let ang = k as f32 * 2.1 + owner as f32 * 0.7;
+                let desired = b + vec2(ang.cos(), ang.sin()) * 2.4;
+                let t = (desired.x.floor() as i32, desired.y.floor() as i32);
+                let pos = if self.map.walkable(&self.blocked, t.0, t.1) {
+                    vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5)
+                } else {
+                    self.find_spawn_spot(b, 4.0, &mut rng)
+                };
+                self.spawn_unit(Kind::Villager, owner, pos);
+            }
+        }
+
+        self.gen_resources(&mut rng);
+        self.ensure_reachable(p0, p1);
+        self.rng = rng;
+    }
+
+    fn gen_resources(&mut self, rng: &mut Rng) {
+        let base = self.bases[0];
+
+        // Berry bushes near each base (food).
+        for _ in 0..2 {
+            let ang = rng.f32() * std::f32::consts::TAU;
+            let c = base + vec2(ang.cos(), ang.sin()) * rng.range_f32(5.5, 7.0);
+            for _ in 0..7 {
+                let p = c + rng.in_circle(1.3);
+                self.place_resource_mirrored(Kind::BerryBush, p);
+            }
+        }
+
+        // Gold and stone near each base.
+        for _ in 0..3 {
+            let p = base + rng.in_circle(2.0) + vec2(6.5, -2.5);
+            self.place_resource_mirrored(Kind::GoldMine, p);
+        }
+        for _ in 0..2 {
+            let p = base + rng.in_circle(2.0) + vec2(-3.0, -7.0);
+            self.place_resource_mirrored(Kind::StoneMine, p);
+        }
+
+        // Forests.
+        for _ in 0..8 {
+            let c = vec2(rng.range(6, MAP_W - 6) as f32, rng.range(6, MAP_H - 6) as f32);
+            if c.distance(self.bases[0]) < 8.0 || c.distance(self.bases[1]) < 8.0 {
+                continue;
+            }
+            let n = rng.range(10, 20);
+            for _ in 0..n {
+                let p = c + rng.in_circle(2.4);
+                self.place_resource_mirrored(Kind::Tree, p);
+            }
+        }
+
+        // Extra contested gold/stone in the middle.
+        for _ in 0..2 {
+            let c = vec2(rng.range(20, MAP_W - 20) as f32, rng.range(20, MAP_H - 20) as f32);
+            for _ in 0..3 {
+                let p = c + rng.in_circle(1.2);
+                self.place_resource_mirrored(Kind::GoldMine, p);
+            }
+        }
+        for _ in 0..2 {
+            let c = vec2(rng.range(20, MAP_W - 20) as f32, rng.range(20, MAP_H - 20) as f32);
+            for _ in 0..2 {
+                let p = c + rng.in_circle(1.2);
+                self.place_resource_mirrored(Kind::StoneMine, p);
+            }
+        }
+
+        // A belt of trees around the map edge for atmosphere.
+        for (x, y) in edge_tiles() {
+            if rng.chance(0.25) && self.map.get(x, y) != Terrain::Water {
+                let t = (x, y);
+                if self.resource_spot_ok(t) {
+                    self.spawn_resource(Kind::Tree, vec2(x as f32 + 0.5, y as f32 + 0.5));
+                }
+            }
+        }
+    }
+
+    fn place_resource_mirrored(&mut self, kind: Kind, p: Vec2) {
+        for q in [p, mirror(p)] {
+            let t = (q.x.floor() as i32, q.y.floor() as i32);
+            if self.resource_spot_ok(t) {
+                self.spawn_resource(kind, vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
+            }
+        }
+    }
+
+    fn resource_spot_ok(&self, t: (i32, i32)) -> bool {
+        if !self.map.in_bounds(t.0, t.1) || self.map.get(t.0, t.1) == Terrain::Water {
+            return false;
+        }
+        for b in self.bases {
+            if vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5).distance(b) < 4.2 {
+                return false;
+            }
+        }
+        let p = vec2(t.0 as f32, t.1 as f32);
+        for e in &self.entities {
+            if e.dead {
+                continue;
+            }
+            let min = e.footprint_min();
+            let max = e.footprint_max();
+            if p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn ensure_reachable(&mut self, a: Vec2, b: Vec2) {
+        self.rebuild_blocked();
+        let s = self.nearest_walkable_tile(a);
+        let g = self.nearest_walkable_tile(b);
+        if let (Some(s), Some(g)) = (s, g) {
+            if self.map.find_path(&self.blocked, s, g).is_some() {
+                return;
+            }
+        }
+        // Carve an open corridor between the bases.
+        for i in 0..=128 {
+            let p = a.lerp(b, i as f32 / 128.0);
+            let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+            self.map.set(x, y, Terrain::Grass);
+            self.entities.retain(|e| {
+                !(e.kind.is_resource() && e.pos.floor() == vec2(x as f32, y as f32))
+            });
+        }
+        self.rebuild_blocked();
+    }
+
+    fn nearest_walkable_tile(&self, p: Vec2) -> Option<(i32, i32)> {
+        let t = (
+            (p.x.floor() as i32).clamp(0, MAP_W - 1),
+            (p.y.floor() as i32).clamp(0, MAP_H - 1),
+        );
+        if self.map.walkable(&self.blocked, t.0, t.1) {
+            return Some(t);
+        }
+        for r in 1..12 {
+            if let Some(g) = self.map.nearest_walkable_around(
+                &self.blocked,
+                (t.0 - r, t.1 - r),
+                (t.0 + r + 1, t.1 + r + 1),
+                p,
+            ) {
+                return Some(g);
+            }
+        }
+        None
+    }
+
+    fn find_spawn_spot(&mut self, center: Vec2, radius: f32, rng: &mut Rng) -> Vec2 {
+        for _ in 0..80 {
+            let p = center + rng.in_circle(radius);
+            let t = (p.x.floor() as i32, p.y.floor() as i32);
+            if self.map.walkable(&self.blocked, t.0, t.1) {
+                return vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5);
+            }
+        }
+        center
+    }
+
+    fn paint_blob(&mut self, cx: i32, cy: i32, r: i32, t: Terrain) {
+        for y in cy - r..=cy + r {
+            for x in cx - r..=cx + r {
+                if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r {
+                    self.map.set(x, y, t);
+                }
+            }
+        }
+    }
+
+    fn clear_terrain_around(&mut self, center: Vec2, radius: f32, t: Terrain) {
+        let r = radius.ceil() as i32;
+        for y in center.y as i32 - r..=center.y as i32 + r {
+            for x in center.x as i32 - r..=center.x as i32 + r {
+                if vec2(x as f32 + 0.5, y as f32 + 0.5).distance(center) <= radius {
+                    self.map.set(x, y, t);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Spawning
+    // -----------------------------------------------------------------
+
+    pub fn spawn_unit(&mut self, kind: Kind, owner: u32, pos: Vec2) -> u32 {
+        let age = self.players[owner as usize].age.idx() as f32;
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut e = Entity::new(id, kind, Some(owner), pos);
+        let mul = 1.0 + 0.10 * age;
+        e.max_hp *= mul;
+        e.hp = e.max_hp;
+        e.atk += age;
+        self.entities.push(e);
+        id
+    }
+
+    pub fn spawn_building_at_center(
+        &mut self,
+        kind: Kind,
+        owner: u32,
+        center: Vec2,
+        complete: bool,
+    ) -> u32 {
+        let (w, h) = stats(kind).foot;
+        let tile = (
+            (center.x - w as f32 / 2.0).round() as i32,
+            (center.y - h as f32 / 2.0).round() as i32,
+        );
+        self.spawn_building(kind, owner, tile, complete)
+    }
+
+    pub fn spawn_building(
+        &mut self,
+        kind: Kind,
+        owner: u32,
+        tile: (i32, i32),
+        complete: bool,
+    ) -> u32 {
+        let (w, h) = stats(kind).foot;
+        let pos = vec2(tile.0 as f32 + w as f32 / 2.0, tile.1 as f32 + h as f32 / 2.0);
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut e = Entity::new(id, kind, Some(owner), pos);
+        if !complete {
+            e.build_progress = 0.0;
+            e.hp = e.max_hp * 0.1;
+        }
+        e.rally = pos + vec2(1.5, 1.5);
+        self.entities.push(e);
+        self.blocked_dirty = true;
+        id
+    }
+
+    pub fn spawn_resource(&mut self, kind: Kind, pos: Vec2) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.entities.push(Entity::new(id, kind, None, pos));
+        id
+    }
+
+    // -----------------------------------------------------------------
+    // Access helpers
+    // -----------------------------------------------------------------
+
+    pub fn entity(&self, id: u32) -> Option<&Entity> {
+        self.entities.iter().find(|e| e.id == id && !e.dead)
+    }
+
+    pub fn entity_mut(&mut self, id: u32) -> Option<&mut Entity> {
+        self.entities.iter_mut().find(|e| e.id == id && !e.dead)
+    }
+
+    pub fn index_of(&self, id: u32) -> Option<usize> {
+        self.entities.iter().position(|e| e.id == id && !e.dead)
+    }
+
+    pub fn units_of(&self, owner: u32, kind: Kind) -> Vec<u32> {
+        self.entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(owner) && e.kind == kind)
+            .map(|e| e.id)
+            .collect()
+    }
+
+    pub fn buildings_of(&self, owner: u32, kind: Kind) -> Vec<u32> {
+        self.entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(owner) && e.kind == kind && e.build_progress >= 1.0)
+            .map(|e| e.id)
+            .collect()
+    }
+
+    pub fn count_kind(&self, owner: u32, kind: Kind) -> usize {
+        self.entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(owner) && e.kind == kind)
+            .count()
+    }
+
+    pub fn has_foundation(&self, owner: u32, kind: Kind) -> bool {
+        self.entities
+            .iter()
+            .any(|e| !e.dead && e.owner == Some(owner) && e.kind == kind && e.is_foundation())
+    }
+
+    pub fn population(&self, owner: u32) -> u32 {
+        self.entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(owner) && e.kind.is_unit())
+            .map(|e| stats(e.kind).pop)
+            .sum()
+    }
+
+    pub fn queued_pop(&self, owner: u32) -> u32 {
+        self.entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(owner))
+            .flat_map(|e| e.queue.iter())
+            .map(|q| stats(q.kind).pop)
+            .sum()
+    }
+
+    pub fn pop_cap(&self, owner: u32) -> u32 {
+        let cap: u32 = self
+            .entities
+            .iter()
+            .filter(|e| !e.dead && e.owner == Some(owner) && e.is_complete_building())
+            .map(|e| match e.kind {
+                Kind::TownCenter => 10,
+                Kind::House => 5,
+                _ => 0,
+            })
+            .sum();
+        cap.min(MAX_POP)
+    }
+
+    pub fn player_tc_pos(&self) -> Option<Vec2> {
+        self.entities
+            .iter()
+            .find(|e| !e.dead && e.owner == Some(self.player) && e.kind == Kind::TownCenter)
+            .map(|e| e.pos)
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notices.push(Notice {
+            text: text.into(),
+            ttl: 3.5,
+        });
+        if self.notices.len() > 6 {
+            self.notices.remove(0);
+        }
+    }
+
+    fn play_sfx(&mut self, ev: SfxEvent) {
+        if self.sound_events.len() < 64 {
+            self.sound_events.push(ev);
+        }
+    }
+
+    /// Takes the sound effects queued since the last call.
+    pub fn drain_sounds(&mut self) -> Vec<SfxEvent> {
+        std::mem::take(&mut self.sound_events)
+    }
+
+    // -----------------------------------------------------------------
+    // Main update
+    // -----------------------------------------------------------------
+
+    pub fn update(&mut self, dt: f32) {
+        if self.outcome.is_some() || self.paused {
+            return;
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        self.time += dt;
+
+        self.update_ages(dt);
+
+        self.vis_timer -= dt;
+        if self.vis_timer <= 0.0 {
+            self.update_visibility();
+            self.vis_timer = 0.2;
+        }
+
+        self.update_production(dt);
+
+        let ids: Vec<u32> = self.entities.iter().filter(|e| !e.dead).map(|e| e.id).collect();
+        for id in ids {
+            self.update_entity(id, dt);
+        }
+
+        self.separate_units();
+        self.update_projectiles(dt);
+
+        // Run the AI without holding a borrow of `self.ai`.
+        let mut ai = std::mem::take(&mut self.ai);
+        ai.update(self, dt);
+        self.ai = ai;
+
+        self.entities.retain(|e| !e.dead);
+        if self.blocked_dirty {
+            self.rebuild_blocked();
+        }
+        self.selected.retain(|id| self.entities.iter().any(|e| e.id == *id));
+
+        for n in &mut self.notices {
+            n.ttl -= dt;
+        }
+        self.notices.retain(|n| n.ttl > 0.0);
+
+        self.check_outcome();
+    }
+
+    fn update_ages(&mut self, dt: f32) {
+        let mut completed = Vec::new();
+        for p in &mut self.players {
+            if let Some(target) = p.age_target {
+                p.age_elapsed += dt;
+                if p.age_elapsed >= p.age_total {
+                    p.age = target;
+                    p.age_target = None;
+                    completed.push((p.id, target));
+                }
+            }
+        }
+        for (owner, age) in completed {
+            if owner == self.player {
+                self.notify(format!("You advanced to the {}", age.name()));
+                self.play_sfx(SfxEvent::AgeUp);
+            }
+        }
+    }
+
+    fn update_entity(&mut self, id: u32, dt: f32) {
+        let Some(i) = self.index_of(id) else { return };
+        {
+            let e = &mut self.entities[i];
+            e.cooldown = (e.cooldown - dt).max(0.0);
+            e.acquire_timer = (e.acquire_timer - dt).max(0.0);
+            e.attacked_timer = (e.attacked_timer - dt).max(0.0);
+            e.anim += dt;
+        }
+        let kind = self.entities[i].kind;
+        if kind.is_building() {
+            self.update_building(i, dt);
+            return;
+        }
+        if !kind.is_unit() {
+            return;
+        }
+        let task = self.entities[i].task;
+        match task.kind {
+            TaskKind::Idle => self.auto_acquire(i),
+            TaskKind::Move => {
+                self.move_unit(i, dt);
+                if self.path_done(i) {
+                    self.set_idle(i);
+                }
+            }
+            TaskKind::AttackMove => {
+                if self.entities[i].acquire_timer <= 0.0 {
+                    self.entities[i].acquire_timer = 0.4;
+                    let pos = self.entities[i].pos;
+                    let owner = self.entities[i].owner.unwrap_or(0);
+                    if let Some(t) = self.find_enemy_near(pos, 5.0, owner) {
+                        self.start_attack(i, t);
+                        return;
+                    }
+                }
+                self.move_unit(i, dt);
+                if self.path_done(i) {
+                    self.set_idle(i);
+                }
+            }
+            TaskKind::Attack => self.update_attack(i, dt),
+            TaskKind::Gather => self.update_gather(i, dt),
+            TaskKind::Return => self.update_return(i, dt),
+            TaskKind::Build => self.update_build(i, dt),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Movement & pathing
+    // -----------------------------------------------------------------
+
+    fn path_done(&self, i: usize) -> bool {
+        self.entities[i].path_i >= self.entities[i].path.len()
+    }
+
+    fn set_idle(&mut self, i: usize) {
+        let e = &mut self.entities[i];
+        e.task = Task::idle();
+        e.path.clear();
+        e.path_i = 0;
+    }
+
+    fn move_unit(&mut self, i: usize, dt: f32) {
+        let start = self.entities[i].pos;
+        let speed = stats(self.entities[i].kind).speed;
+        let mut budget = speed * dt;
+        {
+            let e = &mut self.entities[i];
+            while budget > 0.0 && e.path_i < e.path.len() {
+                let target = e.path[e.path_i];
+                let delta = target - e.pos;
+                let dist = delta.length();
+                if dist <= budget {
+                    e.pos = target;
+                    e.path_i += 1;
+                    budget -= dist;
+                } else if dist > 0.0001 {
+                    e.pos += delta / dist * budget;
+                    budget = 0.0;
+                } else {
+                    e.path_i += 1;
+                }
+            }
+        }
+        let moved = self.entities[i].pos.distance(start);
+        if self.entities[i].path_i < self.entities[i].path.len()
+            && moved < speed * dt * 0.15
+        {
+            self.entities[i].stuck_timer += dt;
+        } else {
+            self.entities[i].stuck_timer = 0.0;
+        }
+        if self.entities[i].stuck_timer > 2.0 {
+            self.entities[i].stuck_timer = 0.0;
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            if self.entities[i].task.kind == TaskKind::Move {
+                self.set_idle(i);
+            }
+        }
+    }
+
+    /// Sets a path to a walkable goal tile, escaping the unit's tile if it is
+    /// standing inside a building footprint.
+    fn set_path_to_tile(&mut self, i: usize, gt: (i32, i32)) -> bool {
+        let pos = self.entities[i].pos;
+        let raw = (pos.x.floor() as i32, pos.y.floor() as i32);
+        let start_walkable = self.map.walkable(&self.blocked, raw.0, raw.1);
+        let st = if start_walkable {
+            raw
+        } else {
+            match self.nearest_walkable_tile(pos) {
+                Some(t) => t,
+                None => return false,
+            }
+        };
+        if let Some(mut path) = self.map.find_path(&self.blocked, st, gt) {
+            if !start_walkable {
+                path.insert(0, vec2(st.0 as f32 + 0.5, st.1 as f32 + 0.5));
+            }
+            self.entities[i].path = path;
+            self.entities[i].path_i = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn path_unit_to_point(&mut self, i: usize, dest: Vec2) -> bool {
+        let mut gt = (
+            (dest.x.floor() as i32).clamp(0, MAP_W - 1),
+            (dest.y.floor() as i32).clamp(0, MAP_H - 1),
+        );
+        if !self.map.walkable(&self.blocked, gt.0, gt.1) {
+            match self.nearest_walkable_tile(dest) {
+                Some(t) => gt = t,
+                None => return false,
+            }
+        }
+        self.set_path_to_tile(i, gt)
+    }
+
+    fn path_unit_to_entity(&mut self, i: usize, tid: u32) -> bool {
+        let Some(t) = self.entity(tid) else { return false };
+        let actor = self.entities[i].pos;
+        if t.dist_to(actor) <= 1.5 {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            return true;
+        }
+        let min = t.footprint_min();
+        let max = t.footprint_max();
+        let min_t = (min.x.floor() as i32, min.y.floor() as i32);
+        let max_t = (max.x.ceil() as i32, max.y.ceil() as i32);
+        let Some(goal) = self
+            .map
+            .nearest_walkable_around(&self.blocked, min_t, max_t, actor)
+        else {
+            return false;
+        };
+        self.set_path_to_tile(i, goal)
+    }
+
+    // -----------------------------------------------------------------
+    // Combat
+    // -----------------------------------------------------------------
+
+    pub fn find_enemy_near(&self, pos: Vec2, radius: f32, owner: u32) -> Option<u32> {
+        let mut best_unit: Option<(f32, u32)> = None;
+        let mut best_building: Option<(f32, u32)> = None;
+        for e in &self.entities {
+            if e.dead || e.kind.is_resource() {
+                continue;
+            }
+            let Some(o) = e.owner else { continue };
+            if o == owner {
+                continue;
+            }
+            let d = e.dist_to(pos);
+            if d > radius {
+                continue;
+            }
+            if e.kind.is_unit() {
+                if best_unit.map_or(true, |(bd, _)| d < bd) {
+                    best_unit = Some((d, e.id));
+                }
+            } else if best_building.map_or(true, |(bd, _)| d < bd) {
+                best_building = Some((d, e.id));
+            }
+        }
+        best_unit.or(best_building).map(|(_, id)| id)
+    }
+
+    fn auto_acquire(&mut self, i: usize) {
+        if self.entities[i].acquire_timer > 0.0 {
+            return;
+        }
+        self.entities[i].acquire_timer = 0.35;
+        let pos = self.entities[i].pos;
+        let owner = self.entities[i].owner.unwrap_or(0);
+        let kind = self.entities[i].kind;
+        let aggro = stats(kind).aggro;
+        if let Some(t) = self.find_enemy_near(pos, aggro, owner) {
+            self.start_attack(i, t);
+        }
+    }
+
+    fn start_attack(&mut self, i: usize, tid: u32) {
+        self.entities[i].task = Task::attacking(tid);
+        self.entities[i].path.clear();
+        self.entities[i].path_i = 0;
+        self.entities[i].last_goal = self.entity(tid).map(|t| t.pos).unwrap_or(Vec2::ZERO);
+        self.path_unit_to_entity(i, tid);
+    }
+
+    fn update_attack(&mut self, i: usize, dt: f32) {
+        let Some(tid) = self.entities[i].task.target else {
+            self.set_idle(i);
+            return;
+        };
+        let (tpos, tdead) = match self.entity(tid) {
+            Some(t) => (t.pos, t.dead),
+            None => {
+                self.set_idle(i);
+                return;
+            }
+        };
+        if tdead {
+            self.set_idle(i);
+            return;
+        }
+        let dist = self
+            .entity(tid)
+            .map(|t| t.dist_to(self.entities[i].pos))
+            .unwrap_or(f32::MAX);
+        let s = stats(self.entities[i].kind);
+        if dist <= s.range + 0.25 {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            if self.entities[i].cooldown <= 0.0 {
+                self.entities[i].cooldown = s.interval;
+                let atk = self.entities[i].atk;
+                let owner = self.entities[i].owner.unwrap_or(0);
+                let from = self.entities[i].pos;
+                if s.projectile {
+                    self.spawn_projectile(from, tid, atk, owner);
+                } else {
+                    self.damage(tid, atk, owner);
+                }
+                if self.visible_at_pos(from) {
+                    self.play_sfx(if s.projectile {
+                        SfxEvent::Arrow
+                    } else {
+                        SfxEvent::Melee
+                    });
+                }
+            }
+        } else {
+            let need_repath = self.path_done(i)
+                || tpos.distance_squared(self.entities[i].last_goal) > 1.0;
+            if need_repath {
+                self.entities[i].last_goal = tpos;
+                self.path_unit_to_entity(i, tid);
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
+    fn damage(&mut self, target: u32, atk: f32, _attacker_owner: u32) {
+        let Some(t) = self.entity(target) else { return };
+        let armor = stats(t.kind).armor;
+        let target_owner = t.owner;
+        let dmg = (atk - armor).max(1.0);
+        let mut killed = false;
+        if let Some(tm) = self.entity_mut(target) {
+            tm.hp -= dmg;
+            tm.attacked_timer = 5.0;
+            if tm.hp <= 0.0 {
+                tm.dead = true;
+                killed = true;
+            }
+        }
+        if killed {
+            if target_owner == Some(self.player) {
+                self.losses += 1;
+            } else if target_owner.is_some() {
+                self.kills += 1;
+            }
+        }
+    }
+
+    fn spawn_projectile(&mut self, from: Vec2, target: u32, attack: f32, owner: u32) {
+        self.projectiles.push(Projectile {
+            pos: from,
+            target,
+            speed: 12.0,
+            attack,
+            owner,
+            ttl: 3.0,
+        });
+    }
+
+    fn update_projectiles(&mut self, dt: f32) {
+        let targets: std::collections::HashMap<u32, Vec2> = self
+            .entities
+            .iter()
+            .filter(|e| !e.dead)
+            .map(|e| (e.id, e.pos))
+            .collect();
+        let mut hits: Vec<(u32, f32, u32)> = Vec::new();
+        for p in &mut self.projectiles {
+            p.ttl -= dt;
+            if let Some(tp) = targets.get(&p.target) {
+                let to = *tp - p.pos;
+                let d = to.length();
+                let step = p.speed * dt;
+                if d <= step + 0.25 {
+                    hits.push((p.target, p.attack, p.owner));
+                    p.ttl = 0.0;
+                } else if d > 0.0001 {
+                    p.pos += to / d * step;
+                }
+            } else {
+                p.ttl = 0.0;
+            }
+        }
+        for (t, a, o) in hits {
+            self.damage(t, a, o);
+        }
+        self.projectiles.retain(|p| p.ttl > 0.0);
+    }
+
+    fn update_building(&mut self, i: usize, dt: f32) {
+        let _ = dt;
+        if self.entities[i].is_foundation() {
+            return;
+        }
+        let kind = self.entities[i].kind;
+        let s = stats(kind);
+        if s.attack > 0.0 && self.entities[i].cooldown <= 0.0 {
+            let pos = self.entities[i].pos;
+            let owner = self.entities[i].owner.unwrap_or(0);
+            if let Some(t) = self.find_enemy_near(pos, s.range + 1.0, owner) {
+                let atk = self.entities[i].atk;
+                self.entities[i].cooldown = s.interval;
+                if s.projectile {
+                    self.spawn_projectile(pos, t, atk, owner);
+                } else {
+                    self.damage(t, atk, owner);
+                }
+                if self.visible_at_pos(pos) {
+                    self.play_sfx(SfxEvent::Arrow);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Gathering
+    // -----------------------------------------------------------------
+
+    fn update_gather(&mut self, i: usize, dt: f32) {
+        if self.entities[i].carry >= CARRY_CAP {
+            self.entities[i].task = Task::returning();
+            return;
+        }
+        let Some(tid) = self.entities[i].task.target else {
+            self.entities[i].task = Task::returning();
+            return;
+        };
+        let (node_pos, node_ok) = match self.entity(tid) {
+            Some(n) => (n.pos, n.kind.is_resource() && n.amount > 0),
+            None => (Vec2::ZERO, false),
+        };
+        if !node_ok {
+            if self.entities[i].carry > 0 {
+                self.entities[i].task = Task::returning();
+            } else {
+                self.retarget_gather(i);
+            }
+            return;
+        }
+        let dist = self.entities[i].dist_to(node_pos);
+        if dist <= 1.55 {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            self.entities[i].gather_timer += dt;
+            while self.entities[i].gather_timer >= GATHER_TIME {
+                self.entities[i].gather_timer -= GATHER_TIME;
+                let Some(ni) = self.index_of(tid) else { break };
+                let space = CARRY_CAP - self.entities[i].carry;
+                if space == 0 {
+                    break;
+                }
+                let amt = self.entities[ni].amount.min(space);
+                if amt == 0 {
+                    self.entities[ni].dead = true;
+                    break;
+                }
+                self.entities[ni].amount -= amt;
+                self.entities[i].carry += amt;
+                self.entities[i].carry_res = self.entities[ni].kind.resource();
+                if self.entities[i].owner == Some(self.player) {
+                    self.play_sfx(SfxEvent::Chop);
+                }
+                if self.entities[ni].amount == 0 {
+                    self.entities[ni].dead = true;
+                }
+            }
+            if self.entities[i].carry >= CARRY_CAP {
+                self.entities[i].task = Task::returning();
+            }
+        } else {
+            if self.path_done(i) && !self.path_unit_to_entity(i, tid) {
+                // This node can't be reached - try another one nearby.
+                self.retarget_gather_excluding(i, Some(tid));
+                return;
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
+
+    fn retarget_gather(&mut self, i: usize) {
+        self.retarget_gather_excluding(i, None);
+    }
+
+    fn retarget_gather_excluding(&mut self, i: usize, exclude: Option<u32>) {
+        let res = self.entities[i].carry_res;
+        let pos = self.entities[i].pos;
+        let mut candidates: Vec<(u32, f32)> = self
+            .entities
+            .iter()
+            .filter(|e| {
+                !e.dead
+                    && e.kind.is_resource()
+                    && e.amount > 0
+                    && Some(e.id) != exclude
+                    && res.map_or(true, |r| e.kind.resource() == Some(r))
+            })
+            .map(|e| (e.id, e.pos.distance_squared(pos)))
+            .filter(|(_, d)| *d <= 16.0 * 16.0)
+            .collect();
+        candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        for (tid, _) in candidates {
+            if self.path_unit_to_entity(i, tid) {
+                self.entities[i].task = Task::gather(tid);
+                return;
+            }
+        }
+        self.entities[i].carry_res = None;
+        self.set_idle(i);
+    }
+
+    fn nearest_dropoff(&self, owner: u32, pos: Vec2) -> Option<u32> {
+        self.entities
+            .iter()
+            .filter(|e| {
+                !e.dead
+                    && e.owner == Some(owner)
+                    && e.is_complete_building()
+                    && stats(e.kind).dropoff
+            })
+            .map(|e| (e.id, e.pos.distance_squared(pos)))
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .map(|(id, _)| id)
+    }
+
+    fn update_return(&mut self, i: usize, dt: f32) {
+        if self.entities[i].carry == 0 {
+            self.retarget_gather(i);
+            return;
+        }
+        let owner = self.entities[i].owner.unwrap_or(0);
+        let pos = self.entities[i].pos;
+        let Some(drop) = self.nearest_dropoff(owner, pos) else {
+            if owner == self.player {
+                self.notify("No Town Center to drop off resources!");
+            }
+            self.set_idle(i);
+            return;
+        };
+        let dist = self
+            .entity(drop)
+            .map(|d| d.dist_to(pos))
+            .unwrap_or(f32::MAX);
+        if dist <= 1.7 {
+            let res = self.entities[i].carry_res.unwrap_or(Res::Wood);
+            let n = self.entities[i].carry;
+            self.players[owner as usize].add(res, n);
+            self.entities[i].carry = 0;
+            if owner == self.player {
+                self.play_sfx(SfxEvent::Deposit);
+            }
+            self.retarget_gather(i);
+        } else {
+            if self.path_done(i) && !self.path_unit_to_entity(i, drop) {
+                self.set_idle(i);
+                return;
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Construction
+    // -----------------------------------------------------------------
+
+    fn update_build(&mut self, i: usize, dt: f32) {
+        let Some(fid) = self.entities[i].task.target else {
+            self.set_idle(i);
+            return;
+        };
+        let (is_foundation, btime) = match self.entity(fid) {
+            Some(f) if f.is_foundation() => (true, stats(f.kind).build_time),
+            _ => (false, 0.0),
+        };
+        if !is_foundation {
+            self.set_idle(i);
+            return;
+        }
+        let dist = self
+            .entity(fid)
+            .map(|f| f.dist_to(self.entities[i].pos))
+            .unwrap_or(f32::MAX);
+        if dist <= 1.8 {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            let Some(fi) = self.index_of(fid) else { return };
+            self.entities[i].gather_timer += dt;
+            if self.entities[i].gather_timer >= 0.5 {
+                self.entities[i].gather_timer -= 0.5;
+                if self.entities[fi].owner == Some(self.player) {
+                    self.play_sfx(SfxEvent::Build);
+                }
+            }
+            let inc = dt / btime.max(1.0);
+            self.entities[fi].build_progress =
+                (self.entities[fi].build_progress + inc).min(1.0);
+            self.entities[fi].hp =
+                self.entities[fi].max_hp * (0.1 + 0.9 * self.entities[fi].build_progress);
+            if self.entities[fi].build_progress >= 1.0 {
+                self.entities[fi].hp = self.entities[fi].max_hp;
+                if self.entities[fi].owner == Some(self.player) {
+                    let name = self.entities[fi].kind.name();
+                    self.notify(format!("{} completed", name));
+                    self.play_sfx(SfxEvent::BuildDone);
+                }
+                self.set_idle(i);
+            }
+        } else {
+            if self.path_done(i) && !self.path_unit_to_entity(i, fid) {
+                self.set_idle(i);
+                return;
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Production & ages
+    // -----------------------------------------------------------------
+
+    fn update_production(&mut self, dt: f32) {
+        let mut spawns: Vec<(Kind, u32, usize)> = Vec::new();
+        for i in 0..self.entities.len() {
+            if self.entities[i].dead
+                || !self.entities[i].kind.is_building()
+                || self.entities[i].is_foundation()
+                || self.entities[i].queue.is_empty()
+            {
+                continue;
+            }
+            let owner = self.entities[i].owner.unwrap_or(0);
+            let needed = stats(self.entities[i].queue[0].kind).pop;
+            if self.population(owner) + needed > self.pop_cap(owner) {
+                continue;
+            }
+            self.entities[i].queue[0].remaining -= dt;
+            if self.entities[i].queue[0].remaining <= 0.0 {
+                let kind = self.entities[i].queue.remove(0).kind;
+                spawns.push((kind, owner, i));
+            }
+        }
+        for (kind, owner, bi) in spawns {
+            let pos = self.spawn_spot_near_building(bi);
+            let rally = self.entities[bi].rally;
+            let id = self.spawn_unit(kind, owner, pos);
+            if pos.distance(rally) > 2.0 {
+                if let Some(ui) = self.index_of(id) {
+                    self.entities[ui].task = Task::moving(rally);
+                    self.path_unit_to_point(ui, rally);
+                }
+            }
+            if owner == self.player {
+                self.play_sfx(SfxEvent::Train);
+            }
+        }
+    }
+
+    fn spawn_spot_near_building(&mut self, bi: usize) -> Vec2 {
+        let center = self.entities[bi].pos;
+        let rally = self.entities[bi].rally;
+        let dir = {
+            let d = rally - center;
+            if d.length() > 0.001 {
+                d.normalize()
+            } else {
+                vec2(1.0, 0.0)
+            }
+        };
+        for k in 0..80 {
+            let radius = 1.6 + k as f32 * 0.06;
+            let p = center + dir * radius + self.rng.in_circle(1.2);
+            let t = (p.x.floor() as i32, p.y.floor() as i32);
+            if self.map.walkable(&self.blocked, t.0, t.1) {
+                return vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5);
+            }
+        }
+        match self.nearest_walkable_tile(center) {
+            Some(t) => vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5),
+            None => center,
+        }
+    }
+
+    pub fn train(&mut self, bid: u32, kind: Kind) -> bool {
+        let (owner, bkind, qlen) = match self.entity(bid) {
+            Some(b) if b.is_complete_building() => {
+                (b.owner.unwrap_or(0), b.kind, b.queue.len())
+            }
+            _ => return false,
+        };
+        let allowed = match bkind {
+            Kind::TownCenter => kind == Kind::Villager,
+            Kind::Barracks => kind.is_military(),
+            _ => false,
+        };
+        if !allowed {
+            return false;
+        }
+        if qlen >= 5 {
+            if owner == self.player {
+                self.notify("Production queue is full");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return false;
+        }
+        let s = stats(kind);
+        if !self.players[owner as usize].can_afford(&s.cost) {
+            if owner == self.player {
+                self.notify("Not enough resources");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return false;
+        }
+        if self.population(owner) + self.queued_pop(owner) + s.pop > self.pop_cap(owner) {
+            if owner == self.player {
+                self.notify("Need more houses (population limit)");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return false;
+        }
+        self.players[owner as usize].pay(&s.cost);
+        if let Some(be) = self.entity_mut(bid) {
+            be.queue.push(QueueItem {
+                kind,
+                remaining: s.train_time,
+                total: s.train_time,
+            });
+        }
+        true
+    }
+
+    pub fn advance_age(&mut self, tc: u32) -> bool {
+        let Some(t) = self.entity(tc) else { return false };
+        if t.kind != Kind::TownCenter || !t.is_complete_building() {
+            return false;
+        }
+        let owner = t.owner.unwrap_or(0) as usize;
+        if self.players[owner].age_target.is_some() {
+            return false;
+        }
+        let Some((cost, target)) = self.players[owner].next_age() else {
+            if owner as u32 == self.player {
+                self.notify("You are already in the Imperial Age");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return false;
+        };
+        if !self.players[owner].can_afford(&cost) {
+            if owner as u32 == self.player {
+                self.notify("Not enough resources to advance age");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return false;
+        }
+        self.players[owner].pay(&cost);
+        let p = &mut self.players[owner];
+        p.age_target = Some(target);
+        p.age_elapsed = 0.0;
+        p.age_total = AGE_TIME;
+        true
+    }
+
+    // -----------------------------------------------------------------
+    // Player commands & selection
+    // -----------------------------------------------------------------
+
+    pub fn issue_command(&mut self, ids: &[u32], cmd: Command, owner: u32) {
+        let mut k = 0usize;
+        let mut applied = false;
+        for id in ids {
+            let Some(i) = self.index_of(*id) else { continue };
+            if self.entities[i].owner != Some(owner) || !self.entities[i].kind.is_unit() {
+                continue;
+            }
+            let offset = formation_offset(k);
+            k += 1;
+            match cmd {
+                Command::Move(dest) => {
+                    let d = dest + offset;
+                    self.entities[i].task = Task::moving(d);
+                    self.entities[i].path.clear();
+                    self.entities[i].path_i = 0;
+                    self.path_unit_to_point(i, d);
+                    applied = true;
+                }
+                Command::Gather(tid) => {
+                    if stats(self.entities[i].kind).gather {
+                        self.entities[i].task = Task::gather(tid);
+                        self.path_unit_to_entity(i, tid);
+                        applied = true;
+                    }
+                }
+                Command::Attack(tid) => {
+                    self.start_attack(i, tid);
+                    applied = true;
+                }
+                Command::AttackMove(dest) => {
+                    if stats(self.entities[i].kind).military {
+                        self.entities[i].task = Task::attack_moving(dest);
+                        self.path_unit_to_point(i, dest);
+                    } else {
+                        self.entities[i].task = Task::moving(dest);
+                        self.path_unit_to_point(i, dest);
+                    }
+                    applied = true;
+                }
+                Command::Build(fid) => {
+                    if self.entities[i].kind == Kind::Villager {
+                        self.entities[i].task = Task::building(fid);
+                        self.path_unit_to_entity(i, fid);
+                        applied = true;
+                    }
+                }
+                Command::Stop => {
+                    self.set_idle(i);
+                    applied = true;
+                }
+            }
+        }
+        if applied && owner == self.player {
+            self.play_sfx(SfxEvent::Command);
+        }
+    }
+
+    pub fn set_rally(&mut self, bid: u32, pos: Vec2) {
+        let me = self.player;
+        let mut set = false;
+        if let Some(b) = self.entity_mut(bid) {
+            if b.owner == Some(me) && b.kind.is_building() {
+                b.rally = pos;
+                set = true;
+            }
+        }
+        if set {
+            self.play_sfx(SfxEvent::Command);
+        }
+    }
+
+    pub fn selection_center(&self) -> Option<Vec2> {
+        let mut sum = Vec2::ZERO;
+        let mut n = 0;
+        for id in &self.selected {
+            if let Some(e) = self.entity(*id) {
+                sum += e.pos;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            None
+        } else {
+            Some(sum / n as f32)
+        }
+    }
+
+    pub fn select_all_town_centers(&mut self) {
+        self.selected = self.buildings_of(self.player, Kind::TownCenter);
+        if !self.selected.is_empty() {
+            self.play_sfx(SfxEvent::Select);
+        }
+    }
+
+    pub fn select_idle_villager(&mut self) -> Option<u32> {
+        let idle = self
+            .entities
+            .iter()
+            .find(|e| {
+                !e.dead
+                    && e.owner == Some(self.player)
+                    && e.kind == Kind::Villager
+                    && e.task.kind == TaskKind::Idle
+            })
+            .map(|e| e.id);
+        let any = self.units_of(self.player, Kind::Villager).first().copied();
+        let picked = idle.or(any)?;
+        self.selected = vec![picked];
+        self.play_sfx(SfxEvent::Select);
+        Some(picked)
+    }
+
+    pub fn click_select(&mut self, world: Vec2, cam: &Camera, mouse: Vec2, additive: bool) {
+        let before = self.selected.clone();
+        if let Some(id) = self.pick(world, cam, mouse) {
+            if additive {
+                if let Some(p) = self.selected.iter().position(|s| *s == id) {
+                    self.selected.remove(p);
+                } else {
+                    self.selected.push(id);
+                }
+            } else {
+                self.selected = vec![id];
+            }
+        } else if !additive {
+            self.selected.clear();
+        }
+        if self.selected != before && !self.selected.is_empty() {
+            self.play_sfx(SfxEvent::Select);
+        }
+    }
+
+    pub fn box_select(&mut self, rect: Rect, cam: &Camera, additive: bool) {
+        let mut hits = Vec::new();
+        for e in &self.entities {
+            if e.dead || e.owner != Some(self.player) || !e.kind.is_unit() {
+                continue;
+            }
+            let s = cam.world_to_screen(e.pos);
+            if s.x >= rect.x && s.x <= rect.x + rect.w && s.y >= rect.y && s.y <= rect.y + rect.h {
+                hits.push(e.id);
+            }
+        }
+        if additive {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            self.selected = hits;
+        }
+        if !self.selected.is_empty() {
+            self.play_sfx(SfxEvent::Select);
+        }
+    }
+
+    pub fn pick(&self, world: Vec2, cam: &Camera, mouse: Vec2) -> Option<u32> {
+        let mut best_unit: Option<(f32, u32)> = None;
+        let mut best_obj: Option<(f32, u32)> = None;
+        for e in &self.entities {
+            if e.dead {
+                continue;
+            }
+            if e.owner != Some(self.player) && !self.visible_at_pos(e.pos) {
+                continue;
+            }
+            if e.kind.is_unit() {
+                let s = cam.world_to_screen(e.pos + vec2(0.0, -0.15));
+                let d = s.distance(mouse);
+                if d < 22.0 * cam.zoom && best_unit.map_or(true, |(bd, _)| d < bd) {
+                    best_unit = Some((d, e.id));
+                }
+            } else {
+                let min = e.footprint_min();
+                let max = e.footprint_max();
+                if world.x >= min.x - 0.2
+                    && world.x <= max.x + 0.2
+                    && world.y >= min.y - 0.2
+                    && world.y <= max.y + 0.2
+                {
+                    let depth = e.pos.x + e.pos.y;
+                    if best_obj.map_or(true, |(bd, _)| depth > bd) {
+                        best_obj = Some((depth, e.id));
+                    }
+                }
+            }
+        }
+        best_unit.map(|(_, id)| id).or(best_obj.map(|(_, id)| id))
+    }
+
+    pub fn visible_at_pos(&self, p: Vec2) -> bool {
+        let x = p.x.floor() as i32;
+        let y = p.y.floor() as i32;
+        if x < 0 || y < 0 || x >= MAP_W || y >= MAP_H {
+            return false;
+        }
+        self.visible[(y * MAP_W + x) as usize]
+    }
+
+    // -----------------------------------------------------------------
+    // Placement
+    // -----------------------------------------------------------------
+
+    pub fn placement_tile(&self) -> (i32, i32) {
+        let kind = self.placement.unwrap_or(Kind::House);
+        let (w, h) = stats(kind).foot;
+        let p = self.mouse_world;
+        (
+            (p.x - w as f32 / 2.0).floor() as i32,
+            (p.y - h as f32 / 2.0).floor() as i32,
+        )
+    }
+
+    pub fn can_place(&self, kind: Kind, tile: (i32, i32)) -> bool {
+        let (w, h) = stats(kind).foot;
+        for dy in 0..h {
+            for dx in 0..w {
+                let x = tile.0 + dx;
+                let y = tile.1 + dy;
+                if !self.map.in_bounds(x, y) {
+                    return false;
+                }
+                if self.map.get(x, y) == Terrain::Water {
+                    return false;
+                }
+                if self.blocked[(y * MAP_W + x) as usize] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn place_building(&mut self, kind: Kind, owner: u32, tile: (i32, i32)) -> Option<u32> {
+        if !self.can_place(kind, tile) {
+            if owner == self.player {
+                self.notify("Cannot build there");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return None;
+        }
+        let s = stats(kind);
+        if !self.players[owner as usize].can_afford(&s.cost) {
+            if owner == self.player {
+                self.notify("Not enough resources");
+                self.play_sfx(SfxEvent::Error);
+            }
+            return None;
+        }
+        self.players[owner as usize].pay(&s.cost);
+        let id = self.spawn_building(kind, owner, tile, false);
+        self.rebuild_blocked();
+
+        // Push any units that were standing on the foundation.
+        let (w, h) = s.foot;
+        let trapped: Vec<u32> = self
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind.is_unit()
+                    && e.pos.x >= tile.0 as f32
+                    && e.pos.x < (tile.0 + w) as f32
+                    && e.pos.y >= tile.1 as f32
+                    && e.pos.y < (tile.1 + h) as f32
+            })
+            .map(|e| e.id)
+            .collect();
+        for uid in trapped {
+            let Some(i) = self.index_of(uid) else { continue };
+            let p = self.entities[i].pos;
+            if let Some(goal) =
+                self.map
+                    .nearest_walkable_around(&self.blocked, tile, (tile.0 + w, tile.1 + h), p)
+            {
+                let dest = vec2(goal.0 as f32 + 0.5, goal.1 as f32 + 0.5);
+                self.entities[i].task = Task::moving(dest);
+                self.path_unit_to_point(i, dest);
+            }
+        }
+        Some(id)
+    }
+
+    pub fn find_spot_near(&self, kind: Kind, center: Vec2) -> Option<(i32, i32)> {
+        let (w, h) = stats(kind).foot;
+        for r in 1i32..14 {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dy.abs() != r {
+                        continue;
+                    }
+                    let cx = center.x as i32 + dx;
+                    let cy = center.y as i32 + dy;
+                    let tile = (cx - w / 2, cy - h / 2);
+                    if self.can_place(kind, tile) {
+                        return Some(tile);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // -----------------------------------------------------------------
+    // Physics
+    // -----------------------------------------------------------------
+
+    fn separate_units(&mut self) {
+        let n = self.entities.len();
+        for a in 0..n {
+            let (pa, ra, ua) = {
+                let e = &self.entities[a];
+                (e.pos, stats(e.kind).radius, e.kind.is_unit() && !e.dead)
+            };
+            if !ua {
+                continue;
+            }
+            for b in a + 1..n {
+                let (pb, rb, ub) = {
+                    let e = &self.entities[b];
+                    (e.pos, stats(e.kind).radius, e.kind.is_unit() && !e.dead)
+                };
+                if !ub {
+                    continue;
+                }
+                let delta = pb - pa;
+                let dist = delta.length();
+                let min = ra + rb;
+                if dist < min && dist > 0.0001 {
+                    let push = (min - dist) * 0.5;
+                    let dir = delta / dist;
+                    let na = pa - dir * push;
+                    let nb = pb + dir * push;
+                    if self.tile_walkable(na) {
+                        self.entities[a].pos = na;
+                    }
+                    if self.tile_walkable(nb) {
+                        self.entities[b].pos = nb;
+                    }
+                } else if dist <= 0.0001 {
+                    self.entities[b].pos += vec2(0.05, 0.0);
+                }
+            }
+        }
+        for e in &mut self.entities {
+            if e.kind.is_unit() {
+                e.pos.x = e.pos.x.clamp(0.5, MAP_W as f32 - 0.5);
+                e.pos.y = e.pos.y.clamp(0.5, MAP_H as f32 - 0.5);
+            }
+        }
+    }
+
+    fn tile_walkable(&self, p: Vec2) -> bool {
+        let x = p.x.floor() as i32;
+        let y = p.y.floor() as i32;
+        self.map.walkable(&self.blocked, x, y)
+    }
+
+    // -----------------------------------------------------------------
+    // Visibility, blocking, outcome
+    // -----------------------------------------------------------------
+
+    pub fn rebuild_blocked(&mut self) {
+        let mut b = self.map.base_blocked();
+        for e in &self.entities {
+            if e.dead || !e.kind.blocks() {
+                continue;
+            }
+            let min = e.footprint_min();
+            let (w, h) = stats(e.kind).foot;
+            for dy in 0..h {
+                for dx in 0..w {
+                    let x = min.x as i32 + dx;
+                    let y = min.y as i32 + dy;
+                    if self.map.in_bounds(x, y) {
+                        b[(y * MAP_W + x) as usize] = true;
+                    }
+                }
+            }
+        }
+        self.blocked = b;
+        self.blocked_dirty = false;
+    }
+
+    pub fn update_visibility(&mut self) {
+        let mut vis = vec![false; (MAP_W * MAP_H) as usize];
+        for e in &self.entities {
+            if e.dead || e.owner != Some(self.player) {
+                continue;
+            }
+            if e.is_foundation() {
+                continue;
+            }
+            let r = match e.kind {
+                Kind::TownCenter => 9.0,
+                Kind::House => 5.0,
+                Kind::Barracks => 6.5,
+                _ => 6.0,
+            };
+            let r2 = r * r;
+            let minx = (e.pos.x - r).floor().max(0.0) as i32;
+            let maxx = (e.pos.x + r).ceil().min(MAP_W as f32) as i32;
+            let miny = (e.pos.y - r).floor().max(0.0) as i32;
+            let maxy = (e.pos.y + r).ceil().min(MAP_H as f32) as i32;
+            for y in miny..maxy {
+                for x in minx..maxx {
+                    let c = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                    if c.distance_squared(e.pos) <= r2 {
+                        vis[(y * MAP_W + x) as usize] = true;
+                    }
+                }
+            }
+        }
+        for i in 0..vis.len() {
+            if vis[i] {
+                self.explored[i] = true;
+            }
+        }
+        self.visible = vis;
+    }
+
+    fn check_outcome(&mut self) {
+        if self.outcome.is_some() {
+            return;
+        }
+        let player_tc = self.count_kind(self.player, Kind::TownCenter);
+        let enemy_tc = self.count_kind(1, Kind::TownCenter);
+        if player_tc == 0 {
+            self.outcome = Some(Outcome::Defeat);
+            self.play_sfx(SfxEvent::Defeat);
+        } else if enemy_tc == 0 {
+            self.outcome = Some(Outcome::Victory);
+            self.play_sfx(SfxEvent::Victory);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Convenience for the UI / renderer
+    // -----------------------------------------------------------------
+
+    pub fn selected_entities(&self) -> Vec<&Entity> {
+        self.selected
+            .iter()
+            .filter_map(|id| self.entity(*id))
+            .collect()
+    }
+
+    pub fn primary_selected(&self) -> Option<&Entity> {
+        self.selected.iter().find_map(|id| self.entity(*id))
+    }
+
+    pub fn terrain_color(&self, x: i32, y: i32, time: f32) -> Color {
+        let h = hash2(x, y);
+        let v = (h % 13) as f32 - 6.0;
+        match self.map.get(x, y) {
+            Terrain::Grass => Color::new(
+                (0.33 + v * 0.006).clamp(0.0, 1.0),
+                (0.49 + v * 0.008).clamp(0.0, 1.0),
+                (0.27 + v * 0.006).clamp(0.0, 1.0),
+                1.0,
+            ),
+            Terrain::Dirt => Color::new(
+                (0.47 + v * 0.006).clamp(0.0, 1.0),
+                (0.40 + v * 0.006).clamp(0.0, 1.0),
+                (0.28 + v * 0.005).clamp(0.0, 1.0),
+                1.0,
+            ),
+            Terrain::Water => {
+                let shimmer = ((time * 1.5 + x as f32 * 0.7 + y as f32 * 0.4).sin() * 0.02)
+                    .max(0.0);
+                Color::new(0.16 + shimmer, 0.33 + shimmer, 0.48 + shimmer, 1.0)
+            }
+        }
+    }
+
+    pub fn clock(&self) -> String {
+        format_time(self.time)
+    }
+
+    /// Cheap helper used by the minimap and AI.
+    pub fn tile_visible(&self, x: i32, y: i32) -> bool {
+        self.map.in_bounds(x, y) && self.visible[(y * MAP_W + x) as usize]
+    }
+
+    pub fn tile_explored(&self, x: i32, y: i32) -> bool {
+        self.map.in_bounds(x, y) && self.explored[(y * MAP_W + x) as usize]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn mirror(p: Vec2) -> Vec2 {
+    vec2(MAP_W as f32 - p.x, MAP_H as f32 - p.y)
+}
+
+fn formation_offset(k: usize) -> Vec2 {
+    if k == 0 {
+        return Vec2::ZERO;
+    }
+    let ring = (k as f32).sqrt().ceil();
+    let angle = k as f32 * 2.399_963;
+    vec2(angle.cos(), angle.sin()) * (0.3 + ring * 0.22)
+}
+
+fn edge_tiles() -> Vec<(i32, i32)> {
+    let mut v = Vec::new();
+    for x in 0..MAP_W {
+        v.push((x, 0));
+        v.push((x, MAP_H - 1));
+    }
+    for y in 1..MAP_H - 1 {
+        v.push((0, y));
+        v.push((MAP_W - 1, y));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(g: &mut Game, seconds: f32) {
+        let mut t = 0.0;
+        while t < seconds {
+            g.update(1.0 / 30.0);
+            t += 1.0 / 30.0;
+        }
+    }
+
+    #[test]
+    fn map_is_reachable_between_bases() {
+        for seed in 1..6 {
+            let g = Game::new(seed);
+            let s = g.nearest_walkable_tile(g.bases[0]).unwrap();
+            let e = g.nearest_walkable_tile(g.bases[1]).unwrap();
+            assert!(
+                g.map.find_path(&g.blocked, s, e).is_some(),
+                "seed {seed} unreachable"
+            );
+        }
+    }
+
+    #[test]
+    fn starts_with_town_centers_and_villagers() {
+        let g = Game::new(9);
+        assert_eq!(g.count_kind(0, Kind::TownCenter), 1);
+        assert_eq!(g.count_kind(1, Kind::TownCenter), 1);
+        assert_eq!(g.units_of(0, Kind::Villager).len(), 3);
+        assert_eq!(g.units_of(1, Kind::Villager).len(), 3);
+    }
+
+    #[test]
+    fn villager_gathers_wood_and_deposits() {
+        let mut g = Game::new(3);
+        let v = g.units_of(0, Kind::Villager)[0];
+        let tree = g
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Tree && !e.dead)
+            .min_by(|a, b| {
+                a.pos
+                    .distance(g.entity(v).map(|e| e.pos).unwrap_or(Vec2::ZERO))
+                    .partial_cmp(&b.pos.distance(g.entity(v).map(|e| e.pos).unwrap_or(Vec2::ZERO)))
+                    .unwrap()
+            })
+            .map(|e| e.id)
+            .unwrap();
+        let start = g.players[0].resources[Res::Wood.idx()];
+        g.issue_command(&[v], Command::Gather(tree), 0);
+        step(&mut g, 40.0);
+        assert!(
+            g.players[0].resources[Res::Wood.idx()] > start,
+            "no wood was deposited"
+        );
+    }
+
+    #[test]
+    fn town_center_trains_villagers() {
+        let mut g = Game::new(5);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let before = g.units_of(0, Kind::Villager).len();
+        assert!(g.train(tc, Kind::Villager));
+        step(&mut g, 14.0);
+        assert!(g.units_of(0, Kind::Villager).len() > before);
+    }
+
+    #[test]
+    fn population_cap_blocks_training() {
+        let mut g = Game::new(5);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let cap = g.pop_cap(0);
+        while g.population(0) < cap {
+            let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+            g.spawn_unit(
+                Kind::Militia,
+                0,
+                vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5),
+            );
+        }
+        assert!(!g.train(tc, Kind::Villager));
+    }
+
+    #[test]
+    fn militia_kills_enemy_villager() {
+        let mut g = Game::new(8);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let attacker = g.spawn_unit(Kind::Militia, 0, p);
+        let victim = g.spawn_unit(Kind::Villager, 1, p + vec2(1.0, 0.0));
+        g.issue_command(&[attacker], Command::Attack(victim), 0);
+        step(&mut g, 20.0);
+        assert!(g.entity(victim).is_none(), "victim survived");
+    }
+
+    #[test]
+    fn house_completes_and_raises_pop_cap() {
+        let mut g = Game::new(12);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::House, tc_pos).unwrap();
+        let cap_before = g.pop_cap(0);
+        let fid = g.place_building(Kind::House, 0, tile).unwrap();
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Build(fid), 0);
+        step(&mut g, 20.0);
+        assert!(g.entity(fid).map(|e| e.build_progress >= 1.0).unwrap_or(false));
+        assert!(g.pop_cap(0) > cap_before);
+    }
+
+    #[test]
+    fn ai_makes_an_army() {
+        let mut g = Game::new(21);
+        step(&mut g, 150.0);
+        let army = g
+            .entities
+            .iter()
+            .filter(|e| e.owner == Some(1) && e.kind.is_military())
+            .count();
+        assert!(army > 0, "AI never trained military");
+    }
+
+    #[test]
+    fn advancing_age_upgrades_new_units() {
+        let mut g = Game::new(13);
+        g.players[0].resources = [2000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        assert!(g.advance_age(tc));
+        step(&mut g, 26.0);
+        assert_eq!(g.players[0].age, Age::Feudal);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let v = g.spawn_unit(
+            Kind::Villager,
+            0,
+            vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5),
+        );
+        assert!(g.entity(v).unwrap().max_hp > stats(Kind::Villager).hp);
+    }
+
+    #[test]
+    fn fog_starts_around_town_center() {
+        let g = Game::new(4);
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let p = g.entity(tc).unwrap().pos;
+        assert!(g.visible_at_pos(p));
+        assert!(!g.visible_at_pos(g.bases[1]), "enemy base should be fogged");
+    }
+
+    #[test]
+    fn cannot_place_on_town_center() {
+        let g = Game::new(6);
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let min = g.entity(tc).unwrap().footprint_min();
+        assert!(!g.can_place(Kind::House, (min.x as i32, min.y as i32)));
+    }
+
+    #[test]
+    fn archer_projectiles_kill_enemy() {
+        let mut g = Game::new(17);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let attacker = g.spawn_unit(Kind::Archer, 0, p);
+        let victim = g.spawn_unit(Kind::Villager, 1, p + vec2(3.0, 0.0));
+        g.issue_command(&[attacker], Command::Attack(victim), 0);
+        step(&mut g, 25.0);
+        assert!(g.entity(victim).is_none(), "archer failed to kill villager");
+    }
+
+    #[test]
+    fn long_simulation_stays_stable() {
+        let mut g = Game::new(31);
+        step(&mut g, 300.0);
+        assert!(g.entities.len() < 3000);
+        for e in &g.entities {
+            assert!(e.pos.x.is_finite() && e.pos.y.is_finite());
+            assert!(e.pos.x >= -1.0 && e.pos.x <= MAP_W as f32 + 1.0);
+            assert!(e.pos.y >= -1.0 && e.pos.y <= MAP_H as f32 + 1.0);
+        }
+        let ai_army = g
+            .entities
+            .iter()
+            .filter(|e| e.owner == Some(1) && e.kind.is_military())
+            .count();
+        let ai_vills = g.units_of(1, Kind::Villager).len();
+        assert!(ai_vills >= 3, "AI lost its whole economy");
+        let ai_army = g
+            .entities
+            .iter()
+            .filter(|e| e.owner == Some(1) && e.kind.is_military())
+            .count();
+        assert!(ai_army > 0, "AI never produced an army");
+    }
+
+    #[test]
+    fn player_actions_emit_sound_events() {
+        let mut g = Game::new(3);
+        let v = g.units_of(0, Kind::Villager)[0];
+        let tree = g
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Tree && !e.dead)
+            .min_by(|a, b| {
+                let p = g.entity(v).map(|e| e.pos).unwrap_or(Vec2::ZERO);
+                a.pos.distance(p).partial_cmp(&b.pos.distance(p)).unwrap()
+            })
+            .map(|e| e.id)
+            .unwrap();
+        g.drain_sounds();
+        g.issue_command(&[v], Command::Gather(tree), 0);
+        assert!(g.drain_sounds().contains(&SfxEvent::Command));
+        step(&mut g, 15.0);
+        assert!(g.drain_sounds().contains(&SfxEvent::Chop));
+    }
+
+    #[test]
+    fn destroying_enemy_town_center_wins() {
+        let mut g = Game::new(2);
+        let etc = g.buildings_of(1, Kind::TownCenter)[0];
+        g.entity_mut(etc).unwrap().dead = true;
+        g.update(1.0 / 30.0);
+        assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+}

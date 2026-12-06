@@ -1,0 +1,502 @@
+//! Entity kinds, stats and per-entity state.
+
+use macroquad::prelude::*;
+
+// ---------------------------------------------------------------------------
+// Resources
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Res {
+    Food,
+    Wood,
+    Gold,
+    Stone,
+}
+
+impl Res {
+    pub const ALL: [Res; 4] = [Res::Food, Res::Wood, Res::Gold, Res::Stone];
+
+    pub fn idx(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Res::Food => "Food",
+            Res::Wood => "Wood",
+            Res::Gold => "Gold",
+            Res::Stone => "Stone",
+        }
+    }
+
+    pub fn color(self) -> Color {
+        match self {
+            Res::Food => Color::new(0.86, 0.36, 0.30, 1.0),
+            Res::Wood => Color::new(0.42, 0.68, 0.32, 1.0),
+            Res::Gold => Color::new(0.95, 0.79, 0.28, 1.0),
+            Res::Stone => Color::new(0.68, 0.68, 0.66, 1.0),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ages
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Age {
+    Dark,
+    Feudal,
+    Castle,
+    Imperial,
+}
+
+impl Age {
+    pub fn idx(self) -> usize {
+        match self {
+            Age::Dark => 0,
+            Age::Feudal => 1,
+            Age::Castle => 2,
+            Age::Imperial => 3,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Age::Dark => "Dark Age",
+            Age::Feudal => "Feudal Age",
+            Age::Castle => "Castle Age",
+            Age::Imperial => "Imperial Age",
+        }
+    }
+
+    pub fn next(self) -> Option<Age> {
+        match self {
+            Age::Dark => Some(Age::Feudal),
+            Age::Feudal => Some(Age::Castle),
+            Age::Castle => Some(Age::Imperial),
+            Age::Imperial => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kinds
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Kind {
+    Villager,
+    Militia,
+    Archer,
+    TownCenter,
+    House,
+    Barracks,
+    Tree,
+    BerryBush,
+    GoldMine,
+    StoneMine,
+}
+
+impl Kind {
+    pub fn is_unit(self) -> bool {
+        matches!(self, Kind::Villager | Kind::Militia | Kind::Archer)
+    }
+
+    pub fn is_building(self) -> bool {
+        matches!(self, Kind::TownCenter | Kind::House | Kind::Barracks)
+    }
+
+    pub fn is_resource(self) -> bool {
+        matches!(
+            self,
+            Kind::Tree | Kind::BerryBush | Kind::GoldMine | Kind::StoneMine
+        )
+    }
+
+    pub fn is_military(self) -> bool {
+        matches!(self, Kind::Militia | Kind::Archer)
+    }
+
+    /// Blocks the pathfinding grid.
+    pub fn blocks(self) -> bool {
+        self.is_building() || self.is_resource()
+    }
+
+    pub fn resource(self) -> Option<Res> {
+        match self {
+            Kind::Tree => Some(Res::Wood),
+            Kind::BerryBush => Some(Res::Food),
+            Kind::GoldMine => Some(Res::Gold),
+            Kind::StoneMine => Some(Res::Stone),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        stats(self).name
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stats
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stats {
+    pub name: &'static str,
+    pub hp: f32,
+    pub radius: f32,
+    pub speed: f32,
+    pub attack: f32,
+    pub range: f32,
+    pub armor: f32,
+    pub interval: f32,
+    pub pop: u32,
+    pub foot: (i32, i32),
+    pub cost: [u32; 4],
+    pub build_time: f32,
+    pub train_time: f32,
+    pub gather: bool,
+    pub military: bool,
+    pub dropoff: bool,
+    pub projectile: bool,
+    pub aggro: f32,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            name: "?",
+            hp: 100.0,
+            radius: 0.32,
+            speed: 3.0,
+            attack: 0.0,
+            range: 0.5,
+            armor: 0.0,
+            interval: 1.0,
+            pop: 1,
+            foot: (1, 1),
+            cost: [0; 4],
+            build_time: 10.0,
+            train_time: 10.0,
+            gather: false,
+            military: false,
+            dropoff: false,
+            projectile: false,
+            aggro: 5.0,
+        }
+    }
+}
+
+pub fn stats(kind: Kind) -> Stats {
+    match kind {
+        Kind::Villager => Stats {
+            name: "Villager",
+            hp: 25.0,
+            speed: 3.0,
+            attack: 3.0,
+            range: 0.5,
+            interval: 1.5,
+            cost: [50, 0, 0, 0],
+            train_time: 12.0,
+            gather: true,
+            aggro: 2.5,
+            ..Default::default()
+        },
+        Kind::Militia => Stats {
+            name: "Militia",
+            hp: 45.0,
+            speed: 3.0,
+            attack: 8.0,
+            range: 0.6,
+            armor: 1.0,
+            interval: 1.2,
+            cost: [60, 0, 20, 0],
+            train_time: 14.0,
+            military: true,
+            aggro: 5.0,
+            ..Default::default()
+        },
+        Kind::Archer => Stats {
+            name: "Archer",
+            hp: 30.0,
+            speed: 2.8,
+            attack: 6.0,
+            range: 5.5,
+            interval: 1.5,
+            cost: [0, 30, 40, 0],
+            train_time: 16.0,
+            military: true,
+            projectile: true,
+            aggro: 6.0,
+            ..Default::default()
+        },
+        Kind::TownCenter => Stats {
+            name: "Town Center",
+            hp: 2400.0,
+            radius: 1.5,
+            attack: 5.0,
+            range: 7.0,
+            interval: 2.0,
+            foot: (3, 3),
+            cost: [0, 275, 0, 0],
+            build_time: 60.0,
+            dropoff: true,
+            projectile: true,
+            ..Default::default()
+        },
+        Kind::House => Stats {
+            name: "House",
+            hp: 550.0,
+            radius: 1.0,
+            foot: (2, 2),
+            cost: [0, 30, 0, 0],
+            build_time: 10.0,
+            ..Default::default()
+        },
+        Kind::Barracks => Stats {
+            name: "Barracks",
+            hp: 1200.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 175, 0, 0],
+            build_time: 25.0,
+            ..Default::default()
+        },
+        Kind::Tree => Stats {
+            name: "Tree",
+            hp: 999.0,
+            foot: (1, 1),
+            ..Default::default()
+        },
+        Kind::BerryBush => Stats {
+            name: "Berry Bush",
+            hp: 999.0,
+            foot: (1, 1),
+            ..Default::default()
+        },
+        Kind::GoldMine => Stats {
+            name: "Gold Mine",
+            hp: 999.0,
+            foot: (1, 1),
+            ..Default::default()
+        },
+        Kind::StoneMine => Stats {
+            name: "Stone Mine",
+            hp: 999.0,
+            foot: (1, 1),
+            ..Default::default()
+        },
+    }
+}
+
+pub fn resource_amount(kind: Kind) -> u32 {
+    match kind {
+        Kind::Tree => 100,
+        Kind::BerryBush => 125,
+        Kind::GoldMine => 200,
+        Kind::StoneMine => 150,
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TaskKind {
+    Idle,
+    Move,
+    Gather,
+    Return,
+    Build,
+    Attack,
+    AttackMove,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Task {
+    pub kind: TaskKind,
+    pub target: Option<u32>,
+    pub dest: Vec2,
+}
+
+impl Task {
+    pub fn idle() -> Self {
+        Self {
+            kind: TaskKind::Idle,
+            target: None,
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn moving(dest: Vec2) -> Self {
+        Self {
+            kind: TaskKind::Move,
+            target: None,
+            dest,
+        }
+    }
+
+    pub fn gather(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Gather,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn returning() -> Self {
+        Self {
+            kind: TaskKind::Return,
+            target: None,
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn building(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Build,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn attacking(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Attack,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn attack_moving(dest: Vec2) -> Self {
+        Self {
+            kind: TaskKind::AttackMove,
+            target: None,
+            dest,
+        }
+    }
+}
+
+impl Default for Task {
+    fn default() -> Self {
+        Self::idle()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct QueueItem {
+    pub kind: Kind,
+    pub remaining: f32,
+    pub total: f32,
+}
+
+// ---------------------------------------------------------------------------
+// Entity
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Entity {
+    pub id: u32,
+    pub kind: Kind,
+    pub owner: Option<u32>,
+    pub pos: Vec2,
+
+    pub hp: f32,
+    pub max_hp: f32,
+    pub atk: f32,
+
+    pub task: Task,
+    pub path: Vec<Vec2>,
+    pub path_i: usize,
+
+    pub cooldown: f32,
+    pub carry: u32,
+    pub carry_res: Option<Res>,
+    pub amount: u32,
+    pub build_progress: f32,
+    pub queue: Vec<QueueItem>,
+    pub rally: Vec2,
+
+    pub dead: bool,
+    pub gather_timer: f32,
+    pub stuck_timer: f32,
+    pub last_goal: Vec2,
+    pub anim: f32,
+    pub acquire_timer: f32,
+    pub attacked_timer: f32,
+}
+
+impl Entity {
+    pub fn new(id: u32, kind: Kind, owner: Option<u32>, pos: Vec2) -> Self {
+        let s = stats(kind);
+        let amount = resource_amount(kind);
+        Self {
+            id,
+            kind,
+            owner,
+            pos,
+            hp: s.hp,
+            max_hp: s.hp,
+            atk: s.attack,
+            task: Task::idle(),
+            path: Vec::new(),
+            path_i: 0,
+            cooldown: 0.0,
+            carry: 0,
+            carry_res: None,
+            amount,
+            build_progress: 1.0,
+            queue: Vec::new(),
+            rally: pos,
+            dead: false,
+            gather_timer: 0.0,
+            stuck_timer: 0.0,
+            last_goal: pos,
+            anim: 0.0,
+            acquire_timer: 0.0,
+            attacked_timer: 0.0,
+        }
+    }
+
+    pub fn is_foundation(&self) -> bool {
+        self.kind.is_building() && self.build_progress < 1.0
+    }
+
+    pub fn footprint_min(&self) -> Vec2 {
+        let (w, h) = stats(self.kind).foot;
+        self.pos - vec2(w as f32 / 2.0, h as f32 / 2.0)
+    }
+
+    pub fn footprint_max(&self) -> Vec2 {
+        let (w, h) = stats(self.kind).foot;
+        self.pos + vec2(w as f32 / 2.0, h as f32 / 2.0)
+    }
+
+    /// Distance from a point to this entity's footprint rectangle.
+    pub fn dist_to(&self, p: Vec2) -> f32 {
+        if !self.kind.is_building() && !self.is_foundation() {
+            return p.distance(self.pos);
+        }
+        let min = self.footprint_min();
+        let max = self.footprint_max();
+        let q = vec2(p.x.clamp(min.x, max.x), p.y.clamp(min.y, max.y));
+        p.distance(q)
+    }
+
+    pub fn hp_frac(&self) -> f32 {
+        if self.max_hp <= 0.0 {
+            0.0
+        } else {
+            (self.hp / self.max_hp).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn is_complete_building(&self) -> bool {
+        self.kind.is_building() && self.build_progress >= 1.0
+    }
+}
