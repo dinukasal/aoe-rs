@@ -351,7 +351,7 @@ fn samples_for(ev: SfxEvent) -> Vec<f32> {
 // WAV encoding
 // ---------------------------------------------------------------------------
 
-fn wav_bytes(samples: &[f32]) -> Vec<u8> {
+pub(crate) fn wav_bytes(samples: &[f32]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");

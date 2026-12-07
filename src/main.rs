@@ -5,6 +5,7 @@ mod entity;
 mod game;
 mod levels;
 mod map;
+mod music;
 mod player;
 mod render;
 mod sfx;
@@ -17,6 +18,7 @@ use ai::Difficulty;
 use entity::{Kind, stats};
 use game::{Command, Game, Outcome, SaveEntry};
 use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
+use music::{Music, Track};
 use sfx::{Sfx, SfxEvent};
 use ui::{
     EscapeChoice, EscapeView, LevelChoice, MapChoice, MenuChoice, OutcomeChoice, SavesChoice,
@@ -60,6 +62,7 @@ async fn main() {
     let screenshot = std::env::var("AOE_SCREENSHOT").ok();
     let mut game = Game::new(random_seed());
     let mut sfx = Sfx::new().await;
+    let mut music = Music::new().await;
     let mut cam = Camera::new();
     cam.center = game.bases[0];
     let mut saves: Vec<SaveEntry> = Vec::new();
@@ -98,6 +101,18 @@ async fn main() {
         let dt = get_frame_time().min(0.05);
         let mouse: Vec2 = mouse_position().into();
         cam.viewport = vec2(screen_width(), screen_height());
+        music.play(if screen == Screen::Playing {
+            Track::Battle
+        } else {
+            Track::Menu
+        });
+        if is_key_pressed(KeyCode::M) {
+            let muted = sfx.toggle_mute();
+            music.set_muted(muted);
+            if screen == Screen::Playing {
+                game.notify(if muted { "Sound muted" } else { "Sound on" });
+            }
+        }
 
         if screen == Screen::Menu {
             match ui::draw_menu() {
@@ -185,10 +200,6 @@ async fn main() {
                 MapChoice::None => {}
             }
         } else {
-            if is_key_pressed(KeyCode::M) {
-                let muted = sfx.toggle_mute();
-                game.notify(if muted { "Sound muted" } else { "Sound on" });
-            }
             let mod_key = is_key_down(KeyCode::LeftSuper)
                 || is_key_down(KeyCode::RightSuper)
                 || is_key_down(KeyCode::LeftControl)

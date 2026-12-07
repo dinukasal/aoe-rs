@@ -21,7 +21,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - In-game Escape menu: resume, save the game, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select, Shift-additive selection and an adjustable HUD text size (Ctrl + = / Ctrl + -).
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
-- Procedurally synthesised sound effects (selection, commands, chopping, building, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) with a mute toggle – no audio files needed.
+- Procedurally synthesised sound effects (selection, commands, chopping, building, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) and two looping music tracks (a calm menu theme and a marching battle theme), all generated in code with a mute toggle – no audio files needed.
 - Deterministic world generation from a seed (so tests are reproducible).
 
 ## Requirements
@@ -120,7 +120,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-50 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling and a 5-minute soak simulation.
+52 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks and a 5-minute soak simulation.
 
 ## Prior art
 
