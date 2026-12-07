@@ -47,6 +47,7 @@ pub enum MapChoice {
     None,
     Back,
     Difficulty(Difficulty),
+    Opponents(u32),
     Start(MapKind),
 }
 
@@ -1156,7 +1157,7 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
     LevelChoice::None
 }
 
-pub fn draw_map_select(selected_diff: Difficulty) -> MapChoice {
+pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
     let w = screen_width();
     let h = screen_height();
     menu_background(w, h);
@@ -1229,6 +1230,53 @@ pub fn draw_map_select(selected_diff: Difficulty) -> MapChoice {
     let back = Rect::new(x0, h - 52.0, 130.0, 34.0);
     if small_text_button(back, "< BACK", mouse, clicked) {
         return MapChoice::Back;
+    }
+
+    // Opponent count picker.
+    center_text("Computer opponents", w / 2.0, h - 112.0, 14.0, gray());
+    let ow = 56.0;
+    let oh = 28.0;
+    let ogap = 8.0;
+    let ox = (w - (ow * 3.0 + ogap * 2.0)) / 2.0;
+    for k in 1..=3u32 {
+        let r = Rect::new(ox + (k - 1) as f32 * (ow + ogap), h - 104.0, ow, oh);
+        let hover = contains(r, mouse);
+        let sel = k == opponents;
+        draw_rectangle(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if sel {
+                Color::new(0.40, 0.32, 0.14, 1.0)
+            } else if hover {
+                Color::new(0.28, 0.23, 0.14, 1.0)
+            } else {
+                Color::new(0.18, 0.15, 0.10, 1.0)
+            },
+        );
+        draw_rectangle_lines(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            1.5,
+            if sel {
+                gold()
+            } else {
+                Color::new(0.45, 0.38, 0.22, 1.0)
+            },
+        );
+        center_text(
+            &k.to_string(),
+            r.x + r.w / 2.0,
+            r.y + 20.0,
+            16.0,
+            if sel { gold() } else { parchment() },
+        );
+        if hover && clicked {
+            return MapChoice::Opponents(k);
+        }
     }
 
     // Difficulty picker.

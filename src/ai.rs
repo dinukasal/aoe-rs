@@ -46,6 +46,9 @@ impl Difficulty {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AiState {
+    /// Which player this controller commands.
+    #[serde(default = "default_owner")]
+    owner: u32,
     think: f32,
     wave: u32,
     attack_timer: f32,
@@ -56,6 +59,10 @@ pub struct AiState {
     attack_interval: f32,
 }
 
+fn default_owner() -> u32 {
+    1
+}
+
 impl Default for AiState {
     fn default() -> Self {
         Self::new(1)
@@ -64,12 +71,21 @@ impl Default for AiState {
 
 impl AiState {
     pub fn new(seed: u64) -> Self {
+        Self::for_player(seed, 1)
+    }
+
+    /// A controller for one computer player.
+    pub fn for_player(seed: u64, owner: u32) -> Self {
         Self {
+            owner,
             think: 1.0,
             wave: 0,
             attack_timer: 40.0,
             age_timer: 30.0,
-            rng: Rng::new(seed.wrapping_add(0x51ED_2701)),
+            rng: Rng::new(
+                seed.wrapping_add(0x51ED_2701)
+                    .wrapping_add(owner as u64 * 0x9E37_79B9),
+            ),
             villager_cap: 14,
             army_threshold: 6,
             attack_interval: 35.0,
@@ -90,7 +106,7 @@ impl AiState {
     }
 
     pub fn update(&mut self, g: &mut Game, dt: f32) {
-        if !g.players[1].is_ai {
+        if g.players.get(self.owner as usize).map_or(true, |p| !p.is_ai) {
             return;
         }
         self.think -= dt;
@@ -101,7 +117,7 @@ impl AiState {
         }
         self.think = 0.9;
 
-        let owner = 1u32;
+        let owner = self.owner;
 
         // --- Defence: if enemies are close to the base, send the idle army.
         let tcs = g.buildings_of(owner, Kind::TownCenter);
@@ -269,7 +285,7 @@ impl AiState {
         let mut food = 0;
         let mut wood = 0;
         let mut gold = 0;
-        for v in g.units_of(1, Kind::Villager) {
+        for v in g.units_of(self.owner, Kind::Villager) {
             if let Some(tid) = g.entity(v).and_then(|e| e.task.target) {
                 if let Some(t) = g.entity(tid) {
                     match t.kind.resource() {
@@ -290,22 +306,22 @@ impl AiState {
         } else {
             Res::Wood
         };
-        let target = nearest_resource(g, pos, Some(want), 1)
-            .or_else(|| nearest_resource(g, pos, None, 1));
+        let target = nearest_resource(g, pos, Some(want), self.owner)
+            .or_else(|| nearest_resource(g, pos, None, self.owner));
         if let Some(tid) = target {
-            g.issue_command(&[vid], Command::Gather(tid), 1);
+            g.issue_command(&[vid], Command::Gather(tid), self.owner);
         }
     }
 
     fn build(&mut self, g: &mut Game, kind: Kind) {
-        let Some(tc) = g.buildings_of(1, Kind::TownCenter).first().copied() else {
+        let Some(tc) = g.buildings_of(self.owner, Kind::TownCenter).first().copied() else {
             return;
         };
         let center = g.entity(tc).map(|e| e.pos).unwrap_or(vec2(32.0, 32.0));
         if let Some(tile) = g.find_spot_near(kind, center) {
-            if let Some(fid) = g.place_building(kind, 1, tile) {
+            if let Some(fid) = g.place_building(kind, self.owner, tile) {
                 let builders: Vec<u32> = g
-                    .units_of(1, Kind::Villager)
+                    .units_of(self.owner, Kind::Villager)
                     .into_iter()
                     .filter(|v| {
                         g.entity(*v)
@@ -314,7 +330,7 @@ impl AiState {
                     })
                     .take(2)
                     .collect();
-                g.issue_command(&builders, Command::Build(fid), 1);
+                g.issue_command(&builders, Command::Build(fid), self.owner);
             }
         }
     }
@@ -352,5 +368,17 @@ mod tests {
         assert!(hard.0 > easy.0, "hard should support a bigger economy");
         assert!(hard.1 < easy.1, "hard should attack with a smaller army");
         assert!(hard.2 < easy.2, "hard should attack more often");
+    }
+
+    #[test]
+    fn controllers_command_their_own_player() {
+        assert_eq!(AiState::new(7).owner, 1);
+        let ai = AiState::for_player(7, 3);
+        assert_eq!(ai.owner, 3);
+        // Different players get independent random streams.
+        assert_ne!(
+            AiState::for_player(7, 1).rng.0,
+            AiState::for_player(7, 2).rng.0
+        );
     }
 }

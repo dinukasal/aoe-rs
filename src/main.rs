@@ -67,6 +67,7 @@ async fn main() {
     cam.center = game.bases[0];
     let mut saves: Vec<SaveEntry> = Vec::new();
     let mut difficulty = Difficulty::Medium;
+    let mut opponents = 1u32;
     let screen_env = std::env::var("AOE_SCREEN").ok();
     let mut screen = if smoke || screenshot.is_some() {
         match screen_env.as_deref() {
@@ -178,10 +179,10 @@ async fn main() {
                 LevelChoice::None => {}
             }
         } else if screen == Screen::Maps {
-            match ui::draw_map_select(difficulty) {
+            match ui::draw_map_select(difficulty, opponents) {
                 MapChoice::Start(kind) => {
                     sfx.play(SfxEvent::Click);
-                    game = Game::new_with_map(random_seed(), kind);
+                    game = Game::new_with_opponents(random_seed(), kind, opponents);
                     game.set_ai_difficulty(difficulty);
                     cam = Camera::new();
                     cam.center = game.bases[0];
@@ -192,6 +193,10 @@ async fn main() {
                 MapChoice::Difficulty(d) => {
                     sfx.play(SfxEvent::Click);
                     difficulty = d;
+                }
+                MapChoice::Opponents(n) => {
+                    sfx.play(SfxEvent::Click);
+                    opponents = n;
                 }
                 MapChoice::Back => {
                     sfx.play(SfxEvent::Click);
@@ -660,7 +665,7 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     }
 
     let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
-        Some((tid, t)) if t.owner == Some(1) => Command::Attack(tid),
+        Some((tid, t)) if t.owner.is_some() && t.owner != Some(0) => Command::Attack(tid),
         Some((tid, t))
             if t.owner == Some(0)
                 && t.kind.is_unit()

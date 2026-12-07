@@ -14,7 +14,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - **Horse Carriage**: a heavy armoured cavalry unit trained at the Barracks.
 - **Temple and Preachers**: build a Temple (175 wood) and train Preachers, support units that heal wounded allies – right-click a wounded unit to tend it, or they automatically help nearby allies. Preachers do not fight.
 - **Naval warfare**: fish shoals (and rich tuna shoals) in the seas, fishing boats that net food and drop it at a Dock, and war galleys that loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
-- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish, plus **easy, medium and hard** computer opponents.
+- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish, plus **easy, medium and hard** computer opponents and a choice of **1, 2 or 3 opponents** (up to four players in total, each with its own colour and base).
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
 - Combat with melee and projectile attacks, armor, Town Center and Watch Tower arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses, barracks and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
@@ -97,7 +97,7 @@ Choose **CAMPAIGN** on the title screen. Winning a mission unlocks the next one;
 | 5 | Imperial Ambition | Crush the red capital |
 | 6 | Last Stand | Survive 7 minutes with two Town Centers |
 
-**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands) and an opponent difficulty (easy, medium or hard), then starts a match with the standard rules instead.
+**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands), the number of computer opponents (1, 2 or 3) and an opponent difficulty (easy, medium or hard), then starts a match with the standard rules instead.
 
 ## Architecture
 
@@ -123,7 +123,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-56 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety and a 5-minute soak simulation.
+60 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes and a 5-minute soak simulation.
 
 ## Prior art
 

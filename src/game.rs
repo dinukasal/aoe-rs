@@ -129,7 +129,8 @@ pub struct Game {
     pub projectiles: Vec<Projectile>,
     #[serde(skip, default)]
     pub notices: Vec<Notice>,
-    pub ai: AiState,
+    #[serde(default)]
+    pub ais: Vec<AiState>,
     pub outcome: Option<Outcome>,
     #[serde(skip, default)]
     pub paused: bool,
@@ -138,7 +139,7 @@ pub struct Game {
 
     pub rng: Rng,
     pub player: u32,
-    pub bases: [Vec2; 2],
+    pub bases: Vec<Vec2>,
     pub level_id: Option<usize>,
     pub objective: Objective,
     #[serde(default = "default_map_kind")]
@@ -169,10 +170,25 @@ impl Game {
     }
 
     pub fn new_with_map(seed: u64, map_kind: MapKind) -> Self {
+        Self::new_with_opponents(seed, map_kind, 1)
+    }
+
+    /// A skirmish setup with `opponents` computer players (clamped to 1-3).
+    pub fn new_with_opponents(seed: u64, map_kind: MapKind, opponents: u32) -> Self {
+        let opponents = opponents.clamp(1, 3);
+        let mut players = vec![Player::new(0, false)];
+        let mut ais = Vec::new();
+        for i in 1..=opponents {
+            players.push(Player::new(i, true));
+            ais.push(AiState::for_player(
+                seed.wrapping_add(i as u64 * 7919),
+                i,
+            ));
+        }
         let mut g = Self {
             map: GameMap::new(),
             entities: Vec::new(),
-            players: vec![Player::new(0, false), Player::new(1, true)],
+            players,
             selected: Vec::new(),
             next_id: 1,
             time: 0.0,
@@ -184,13 +200,13 @@ impl Game {
             vis_timer: 0.0,
             projectiles: Vec::new(),
             notices: Vec::new(),
-            ai: AiState::new(seed),
+            ais,
             outcome: None,
             paused: false,
             speed: 1.0,
             rng: Rng::new(seed),
             player: 0,
-            bases: [Vec2::ZERO; 2],
+            bases: Vec::new(),
             level_id: None,
             objective: Objective::Conquest,
             map_kind,
@@ -209,9 +225,11 @@ impl Game {
         g
     }
 
-    /// Applies a skirmish difficulty preset to the computer opponent.
+    /// Applies a skirmish difficulty preset to every computer opponent.
     pub fn set_ai_difficulty(&mut self, difficulty: Difficulty) {
-        self.ai.apply_difficulty(difficulty);
+        for ai in &mut self.ais {
+            ai.apply_difficulty(difficulty);
+        }
     }
 
     /// Creates a campaign level. Extra starting forces are placed around the
@@ -227,7 +245,7 @@ impl Game {
         g.players[1].age = level.enemy_age;
         g.players[0].age_target = None;
         g.players[1].age_target = None;
-        g.ai.set_difficulty(
+        g.ais[0].set_difficulty(
             level.ai_villager_cap,
             level.ai_army_threshold,
             level.ai_attack_interval,
@@ -236,6 +254,11 @@ impl Game {
         g.add_level_buildings(1, level.enemy_buildings);
         g.add_level_units(0, level.player_units);
         g.add_level_units(1, level.enemy_units);
+        // Starting buildings can wall off a narrow crossing, so check again.
+        let bases = g.bases.clone();
+        for b in bases.iter().skip(1) {
+            g.ensure_reachable(bases[0], *b);
+        }
         g.rebuild_blocked();
         g.update_visibility();
         g.selected = g.units_of(0, Kind::Villager);
@@ -291,10 +314,8 @@ impl Game {
             self.paint_blob(x, y, r, Terrain::Dirt);
         }
 
-        // Base positions are mirrored around the map centre.
-        let p0 = vec2(10.5, 51.5);
-        let p1 = mirror(p0);
-        self.bases = [p0, p1];
+        // One base per player, spread around the map.
+        self.bases = base_positions(self.players.len());
 
         // Small water ponds, kept away from both bases.
         match self.map_kind {
@@ -306,13 +327,13 @@ impl Game {
                     let x = rng.range(3, MAP_W - 3);
                     let y = rng.range(3, MAP_H - 3);
                     let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
-                    if p.distance(p0) < 11.0 || p.distance(p1) < 11.0 {
+                    if self.near_any_base(p, 11.0) {
                         continue;
                     }
                     let r = rng.range(1, 3);
-                    self.paint_blob(x, y, r, Terrain::Water);
-                    let m = mirror(p);
-                    self.paint_blob(m.x as i32, m.y as i32, r, Terrain::Water);
+                    for q in [p, mirror(p)] {
+                        self.paint_blob(q.x as i32, q.y as i32, r, Terrain::Water);
+                    }
                     placed += 1;
                 }
             }
@@ -329,7 +350,7 @@ impl Game {
                     let x = rng.range(4, MAP_W - 4);
                     let y = rng.range(4, MAP_H - 4);
                     let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
-                    if p.distance(p0) < 11.0 || p.distance(p1) < 11.0 {
+                    if self.near_any_base(p, 11.0) {
                         continue;
                     }
                     self.paint_blob(x, y, rng.range(2, 4), Terrain::Water);
@@ -341,7 +362,7 @@ impl Game {
                     let x = rng.range(4, MAP_W - 4);
                     let y = rng.range(4, MAP_H - 4);
                     let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
-                    if p.distance(p0) < 10.0 || p.distance(p1) < 10.0 {
+                    if self.near_any_base(p, 10.0) {
                         continue;
                     }
                     self.paint_blob(x, y, rng.range(3, 6), Terrain::Water);
@@ -373,20 +394,21 @@ impl Game {
         }
 
         // Flat, clear starting areas.
-        for b in self.bases {
+        for b in self.bases.clone() {
             self.clear_terrain_around(b, 5.0, Terrain::Grass);
         }
 
         // Town centres.
-        let tc0 = self.spawn_building_at_center(Kind::TownCenter, 0, p0, true);
-        let _tc1 = self.spawn_building_at_center(Kind::TownCenter, 1, p1, true);
-        if let Some(e) = self.entity_mut(tc0) {
-            e.rally = p0 + vec2(2.0, 1.0);
+        for (owner, b) in self.bases.clone().iter().enumerate() {
+            let tc = self.spawn_building_at_center(Kind::TownCenter, owner as u32, *b, true);
+            if let Some(e) = self.entity_mut(tc) {
+                e.rally = *b + vec2(2.0, 1.0);
+            }
         }
         self.rebuild_blocked();
 
         // Starting villagers (3 per player, like AoE).
-        for owner in 0..2u32 {
+        for owner in 0..self.players.len() as u32 {
             let b = self.bases[owner as usize];
             for k in 0..3 {
                 let ang = k as f32 * 2.1 + owner as f32 * 0.7;
@@ -403,7 +425,10 @@ impl Game {
 
         self.gen_resources(&mut rng);
         self.gen_fish(&mut rng);
-        self.ensure_reachable(p0, p1);
+        let bases = self.bases.clone();
+        for b in bases.iter().skip(1) {
+            self.ensure_reachable(bases[0], *b);
+        }
         self.rng = rng;
     }
 
@@ -455,7 +480,7 @@ impl Game {
         if !self.map.in_bounds(t.0, t.1) || self.map.get(t.0, t.1) != Terrain::Water {
             return false;
         }
-        for b in self.bases {
+        for b in self.bases.clone() {
             if vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5).distance(b) < 4.2 {
                 return false;
             }
@@ -475,26 +500,34 @@ impl Game {
     }
 
     fn gen_resources(&mut self, rng: &mut Rng) {
-        let base = self.bases[0];
+        // Roll the local layout once and stamp it around every base, so all
+        // players start with identical nearby resources.
+        let berry_clusters: Vec<Vec2> = (0..2)
+            .map(|_| {
+                let ang = rng.f32() * std::f32::consts::TAU;
+                vec2(ang.cos(), ang.sin()) * rng.range_f32(5.5, 7.0)
+            })
+            .collect();
+        let berry_bushes: Vec<Vec2> = (0..7).map(|_| rng.in_circle(1.3)).collect();
+        let gold_spots: Vec<Vec2> = (0..3)
+            .map(|_| rng.in_circle(2.0) + vec2(6.5, -2.5))
+            .collect();
+        let stone_spots: Vec<Vec2> = (0..2)
+            .map(|_| rng.in_circle(2.0) + vec2(-3.0, -7.0))
+            .collect();
 
-        // Berry bushes near each base (food).
-        for _ in 0..2 {
-            let ang = rng.f32() * std::f32::consts::TAU;
-            let c = base + vec2(ang.cos(), ang.sin()) * rng.range_f32(5.5, 7.0);
-            for _ in 0..7 {
-                let p = c + rng.in_circle(1.3);
-                self.place_resource_mirrored(Kind::BerryBush, p);
+        for base in self.bases.clone() {
+            for c in &berry_clusters {
+                for d in &berry_bushes {
+                    self.place_resource_at(Kind::BerryBush, base + *c + *d);
+                }
             }
-        }
-
-        // Gold and stone near each base.
-        for _ in 0..3 {
-            let p = base + rng.in_circle(2.0) + vec2(6.5, -2.5);
-            self.place_resource_mirrored(Kind::GoldMine, p);
-        }
-        for _ in 0..2 {
-            let p = base + rng.in_circle(2.0) + vec2(-3.0, -7.0);
-            self.place_resource_mirrored(Kind::StoneMine, p);
+            for o in &gold_spots {
+                self.place_resource_at(Kind::GoldMine, base + *o);
+            }
+            for o in &stone_spots {
+                self.place_resource_at(Kind::StoneMine, base + *o);
+            }
         }
 
         // Forests.
@@ -503,13 +536,12 @@ impl Game {
                 rng.range(6, MAP_W - 6) as f32,
                 rng.range(6, MAP_H - 6) as f32,
             );
-            if c.distance(self.bases[0]) < 8.0 || c.distance(self.bases[1]) < 8.0 {
+            if self.near_any_base(c, 8.0) {
                 continue;
             }
             let n = rng.range(10, 20);
             for _ in 0..n {
-                let p = c + rng.in_circle(2.4);
-                self.place_resource_mirrored(Kind::Tree, p);
+                self.place_resource_at(Kind::Tree, c + rng.in_circle(2.4));
             }
         }
 
@@ -520,8 +552,7 @@ impl Game {
                 rng.range(20, MAP_H - 20) as f32,
             );
             for _ in 0..3 {
-                let p = c + rng.in_circle(1.2);
-                self.place_resource_mirrored(Kind::GoldMine, p);
+                self.place_resource_at(Kind::GoldMine, c + rng.in_circle(1.2));
             }
         }
         for _ in 0..2 {
@@ -530,8 +561,7 @@ impl Game {
                 rng.range(20, MAP_H - 20) as f32,
             );
             for _ in 0..2 {
-                let p = c + rng.in_circle(1.2);
-                self.place_resource_mirrored(Kind::StoneMine, p);
+                self.place_resource_at(Kind::StoneMine, c + rng.in_circle(1.2));
             }
         }
 
@@ -546,20 +576,22 @@ impl Game {
         }
     }
 
-    fn place_resource_mirrored(&mut self, kind: Kind, p: Vec2) {
-        for q in [p, mirror(p)] {
-            let t = (q.x.floor() as i32, q.y.floor() as i32);
-            if self.resource_spot_ok(t) {
-                self.spawn_resource(kind, vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
-            }
+    fn place_resource_at(&mut self, kind: Kind, p: Vec2) {
+        let t = (p.x.floor() as i32, p.y.floor() as i32);
+        if self.resource_spot_ok(t) {
+            self.spawn_resource(kind, vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
         }
+    }
+
+    fn near_any_base(&self, p: Vec2, margin: f32) -> bool {
+        self.bases.iter().any(|b| p.distance(*b) < margin)
     }
 
     fn resource_spot_ok(&self, t: (i32, i32)) -> bool {
         if !self.map.in_bounds(t.0, t.1) || self.map.get(t.0, t.1) == Terrain::Water {
             return false;
         }
-        for b in self.bases {
+        for b in self.bases.clone() {
             if vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5).distance(b) < 4.2 {
                 return false;
             }
@@ -587,13 +619,52 @@ impl Game {
                 return;
             }
         }
-        // Carve an open corridor between the bases.
-        for i in 0..=128 {
-            let p = a.lerp(b, i as f32 / 128.0);
-            let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
-            self.map.set(x, y, Terrain::Grass);
-            self.entities
-                .retain(|e| !(e.kind.is_resource() && e.pos.floor() == vec2(x as f32, y as f32)));
+
+        // No route: find one that goes around buildings by treating only
+        // entities as obstacles, then turn the route into open grass and
+        // clear the resources on it.
+        let mut soft = self.blocked.clone();
+        for y in 0..MAP_H {
+            for x in 0..MAP_W {
+                if self.map.get(x, y) == Terrain::Water {
+                    soft[(y * MAP_W + x) as usize] = false;
+                }
+            }
+        }
+        let routed = match (s, g) {
+            (Some(s), Some(g)) => self.map.find_path(&soft, s, g),
+            _ => None,
+        };
+        // Walk every segment of the route, not just its waypoints, so the
+        // whole corridor is cleared.
+        let mut points: Vec<Vec2> = Vec::new();
+        if let Some(s) = s {
+            points.push(vec2(s.0 as f32 + 0.5, s.1 as f32 + 0.5));
+        }
+        match routed {
+            Some(path) => points.extend(path),
+            // Last resort: a straight corridor.
+            None => points.extend([a, b]),
+        }
+        for pair in points.windows(2) {
+            let (p0, p1) = (pair[0], pair[1]);
+            let steps = (p0.distance(p1) * 2.0).ceil().max(1.0) as i32;
+            for k in 0..=steps {
+                let p = p0.lerp(p1, k as f32 / steps as f32);
+                let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+                // A plus-shaped brush keeps the corridor orthogonally
+                // connected, so units can actually walk it.
+                for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (cx, cy) = (x + dx, y + dy);
+                    if !self.map.in_bounds(cx, cy) {
+                        continue;
+                    }
+                    self.map.set(cx, cy, Terrain::Grass);
+                    self.entities.retain(|e| {
+                        !(e.kind.is_resource() && e.pos.floor() == vec2(cx as f32, cy as f32))
+                    });
+                }
+            }
         }
         self.rebuild_blocked();
     }
@@ -870,10 +941,12 @@ impl Game {
         self.separate_units();
         self.update_projectiles(dt);
 
-        // Run the AI without holding a borrow of `self.ai`.
-        let mut ai = std::mem::take(&mut self.ai);
-        ai.update(self, dt);
-        self.ai = ai;
+        // Run each computer opponent without holding a borrow of `self.ais`.
+        let mut ais = std::mem::take(&mut self.ais);
+        for ai in &mut ais {
+            ai.update(self, dt);
+        }
+        self.ais = ais;
 
         let before_count = self.entities.len();
         self.entities.retain(|e| !e.dead);
@@ -2467,7 +2540,11 @@ impl Game {
             self.play_sfx(SfxEvent::Defeat);
             return;
         }
-        let enemy_tc = self.count_kind(1, Kind::TownCenter);
+        let players = self.players.len() as u32;
+        let enemy_tc: usize = (0..players)
+            .filter(|o| *o != self.player)
+            .map(|o| self.count_kind(o, Kind::TownCenter))
+            .sum();
         let won = match self.objective {
             Objective::Conquest => enemy_tc == 0,
             Objective::Survive(t) => self.time >= t,
@@ -2552,6 +2629,13 @@ impl Game {
     pub fn load_from_file(path: &str) -> Result<Game, String> {
         let data = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
         let mut g: Game = serde_json::from_str(&data).map_err(|e| format!("parse: {e}"))?;
+        if g.ais.is_empty() {
+            for (i, p) in g.players.iter().enumerate() {
+                if p.is_ai {
+                    g.ais.push(AiState::for_player(1 + i as u64, i as u32));
+                }
+            }
+        }
         g.paused = false;
         g.blocked_dirty = true;
         g.rebuild_blocked();
@@ -2699,6 +2783,26 @@ pub fn wall_tiles_between(a: Vec2, b: Vec2) -> Vec<(i32, i32)> {
 
 fn mirror(p: Vec2) -> Vec2 {
     vec2(MAP_W as f32 - p.x, MAP_H as f32 - p.y)
+}
+
+/// Starting bases, one per player, spread around the map.
+fn base_positions(n: usize) -> Vec<Vec2> {
+    match n {
+        // Classic duel: opposite corners.
+        0 | 1 | 2 => {
+            let p0 = vec2(10.5, 51.5);
+            vec![p0, mirror(p0)]
+        }
+        // Three players: a triangle.
+        3 => vec![vec2(14.5, 50.5), vec2(49.5, 50.5), vec2(32.0, 13.5)],
+        // Four players: one per corner.
+        _ => vec![
+            vec2(13.5, 50.5),
+            vec2(50.5, 50.5),
+            vec2(50.5, 13.5),
+            vec2(13.5, 13.5),
+        ],
+    }
 }
 
 fn default_true() -> bool {
@@ -3552,5 +3656,57 @@ mod tests {
         assert!(g.train(barracks, Kind::Chariot));
         step(&mut g, 20.0);
         assert_eq!(g.units_of(0, Kind::Chariot).len(), 1);
+    }
+
+    #[test]
+    fn skirmish_supports_up_to_three_opponents() {
+        let g = Game::new_with_opponents(31, MapKind::Lakes, 3);
+        assert_eq!(g.players.len(), 4);
+        assert_eq!(g.ais.len(), 3);
+        assert_eq!(g.bases.len(), 4);
+        for owner in 0..4u32 {
+            assert_eq!(
+                g.count_kind(owner, Kind::TownCenter),
+                1,
+                "player {owner} has no Town Center"
+            );
+            assert!(
+                !g.units_of(owner, Kind::Villager).is_empty(),
+                "player {owner} has no villagers"
+            );
+        }
+        let s = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        for b in g.bases.iter().skip(1) {
+            let e = g.nearest_walkable_tile(*b).unwrap();
+            assert!(
+                g.map.find_path(&g.blocked, s, e).is_some(),
+                "base at {b:?} is unreachable"
+            );
+        }
+    }
+
+    #[test]
+    fn victory_needs_every_enemy_town_center() {
+        let mut g = Game::new_with_opponents(32, MapKind::Lakes, 3);
+        for owner in 1..=2u32 {
+            for id in g.buildings_of(owner, Kind::TownCenter) {
+                g.entity_mut(id).unwrap().dead = true;
+            }
+        }
+        g.update(1.0 / 30.0);
+        assert_eq!(g.outcome, None, "one enemy is still standing");
+        for id in g.buildings_of(3, Kind::TownCenter) {
+            g.entity_mut(id).unwrap().dead = true;
+        }
+        g.update(1.0 / 30.0);
+        assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn four_player_skirmish_runs() {
+        let mut g = Game::new_with_opponents(33, MapKind::River, 3);
+        step(&mut g, 20.0);
+        assert_eq!(g.outcome, None);
+        assert_eq!(g.players.len(), 4);
     }
 }

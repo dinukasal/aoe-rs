@@ -158,6 +158,8 @@ pub fn player_color(id: u32) -> Color {
     match id {
         0 => Color::new(0.35, 0.55, 0.92, 1.0),
         1 => Color::new(0.88, 0.32, 0.26, 1.0),
+        2 => Color::new(0.36, 0.68, 0.30, 1.0),
+        3 => Color::new(0.85, 0.67, 0.22, 1.0),
         _ => Color::new(0.75, 0.75, 0.7, 1.0),
     }
 }
