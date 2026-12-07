@@ -12,6 +12,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - **Farms**: a renewable food source (60 wood) that villagers work, so you never run dry on a map without fish.
 - **Five soldier types**: Militia (all-round melee), Archer (ranged), Spearman (braces to deal double damage to cavalry), Knight (heavy fast cavalry) and Horse Archer (fast ranged cavalry).
 - **Horse Carriage**: a heavy armoured cavalry unit trained at the Barracks.
+- **Siege vehicles**: a **Battering Ram** (armoured, slow, and devastating against buildings) and a **Catapult** (long-ranged stone thrower), both trained at the Barracks and both dealing heavy bonus damage to structures.
 - **Temple and Preachers**: build a Temple (175 wood) and train Preachers, support units that heal wounded allies – right-click a wounded unit to tend it, or they automatically help nearby allies. Preachers do not fight.
 - **Naval warfare**: fish shoals (and rich tuna shoals) in the seas, fishing boats that net food and drop it at a Dock, and war galleys that loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
 - **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish, plus **easy, medium and hard** computer opponents and a choice of **1, 2 or 3 opponents** (up to four players in total, each with its own colour and base).
@@ -58,7 +59,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Mouse wheel | Zoom |
 | H | Select all Town Centers |
 | `.` | Cycle idle villagers |
-| Q / W / E / R / T / Y | Contextual command-panel hotkeys (Barracks: Militia, Archer, Spearman, Knight, Horse Archer, Horse Carriage) |
+| Q / W / E / R / T / Y / U / I | Contextual command-panel hotkeys (Barracks: Militia, Archer, Spearman, Knight, Horse Archer, Horse Carriage, Battering Ram, Catapult) |
 | F (villager selected) | Place a Farm |
 | G / B / V (villager selected) | Place Walls / a Gate / a Temple |
 | A then click | Attack-move with soldiers |
@@ -123,7 +124,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-60 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes and a 5-minute soak simulation.
+62 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
 
 ## Prior art
 

@@ -106,7 +106,10 @@ impl AiState {
     }
 
     pub fn update(&mut self, g: &mut Game, dt: f32) {
-        if g.players.get(self.owner as usize).map_or(true, |p| !p.is_ai) {
+        if g.players
+            .get(self.owner as usize)
+            .map_or(true, |p| !p.is_ai)
+        {
             return;
         }
         self.think -= dt;
@@ -223,7 +226,11 @@ impl AiState {
         let age = g.players[owner as usize].age.idx();
         for b in g.buildings_of(owner, Kind::Barracks) {
             if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
-                let kind = if age >= 2 && self.rng.chance(0.30) {
+                let kind = if age >= 2 && self.rng.chance(0.18) {
+                    Kind::Catapult
+                } else if age >= 1 && self.rng.chance(0.15) {
+                    Kind::BatteringRam
+                } else if age >= 2 && self.rng.chance(0.30) {
                     Kind::Knight
                 } else if age >= 1 && self.rng.chance(0.30) {
                     Kind::Spearman
@@ -314,7 +321,11 @@ impl AiState {
     }
 
     fn build(&mut self, g: &mut Game, kind: Kind) {
-        let Some(tc) = g.buildings_of(self.owner, Kind::TownCenter).first().copied() else {
+        let Some(tc) = g
+            .buildings_of(self.owner, Kind::TownCenter)
+            .first()
+            .copied()
+        else {
             return;
         };
         let center = g.entity(tc).map(|e| e.pos).unwrap_or(vec2(32.0, 32.0));

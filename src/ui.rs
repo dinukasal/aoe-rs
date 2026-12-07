@@ -343,7 +343,14 @@ fn draw_objective(g: &Game) {
     let h = 26.0 * s;
     let y0 = top_bar_h();
     draw_rectangle(0.0, y0, w, h, Color::new(0.05, 0.05, 0.03, 0.62));
-    draw_line(0.0, y0 + h, w, y0 + h, 1.0, Color::new(0.35, 0.29, 0.15, 0.8));
+    draw_line(
+        0.0,
+        y0 + h,
+        w,
+        y0 + h,
+        1.0,
+        Color::new(0.35, 0.29, 0.15, 0.8),
+    );
     hud_text(
         &format!("{}  •  {}", level.name, g.objective_text()),
         14.0 * s,
@@ -358,14 +365,7 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
     let s = hud_scale();
     let bar = top_bar_h();
     draw_rectangle(0.0, 0.0, w, bar, Color::new(0.10, 0.08, 0.05, 0.97));
-    draw_line(
-        0.0,
-        bar,
-        w,
-        bar,
-        2.0,
-        Color::new(0.45, 0.36, 0.18, 1.0),
-    );
+    draw_line(0.0, bar, w, bar, 2.0, Color::new(0.45, 0.36, 0.18, 1.0));
 
     let p = &g.players[g.player as usize];
     let mut x = 14.0 * s;
@@ -455,13 +455,24 @@ fn small_btn(r: Rect, label: &str, active: bool, mouse: Vec2, clicked: bool) -> 
     draw_rectangle(r.x, r.y, r.w, r.h, bg);
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.45, 0.38, 0.22, 1.0));
     let s = hud_scale();
-    center_text(label, r.x + r.w / 2.0, r.y + 16.0 * s, 14.0 * s, parchment());
+    center_text(
+        label,
+        r.x + r.w / 2.0,
+        r.y + 16.0 * s,
+        14.0 * s,
+        parchment(),
+    );
     hover && clicked
 }
 
 fn draw_notices(g: &Game) {
     let s = hud_scale();
-    let mut y = top_bar_h() + if g.level_id.is_some() { 46.0 * s } else { 20.0 * s };
+    let mut y = top_bar_h()
+        + if g.level_id.is_some() {
+            46.0 * s
+        } else {
+            20.0 * s
+        };
     for n in g.notices.iter().rev() {
         let a = (n.ttl / 0.6).min(1.0);
         let w = measure_text(&n.text, None, (16.0 * s) as u16, 1.0).width + 24.0 * s;
@@ -565,7 +576,8 @@ fn draw_bottom_panel(
                             clicked,
                         ) {
                             actions.push(UiAction::AdvanceAge);
-                        } else if !enabled && contains(Rect::new(bx, by, bw, bh), mouse) && clicked {
+                        } else if !enabled && contains(Rect::new(bx, by, bw, bh), mouse) && clicked
+                        {
                             let why = if p.age_target.is_some() {
                                 "Already advancing to the next age".to_string()
                             } else {
@@ -596,6 +608,8 @@ fn draw_bottom_panel(
                         (Kind::Knight, "R"),
                         (Kind::HorseArcher, "T"),
                         (Kind::Chariot, "Y"),
+                        (Kind::BatteringRam, "U"),
+                        (Kind::Catapult, "I"),
                     ] {
                         train_btn(
                             actions,
@@ -683,7 +697,13 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
     let s = hud_scale();
     let sel = g.selected_entities();
     if sel.is_empty() {
-        hud_text("Nothing selected", pos.x, pos.y + 18.0 * s, 20.0, parchment());
+        hud_text(
+            "Nothing selected",
+            pos.x,
+            pos.y + 18.0 * s,
+            20.0,
+            parchment(),
+        );
         return;
     }
     let first = sel[0];
@@ -1163,13 +1183,7 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
     menu_background(w, h);
     center_text("SKIRMISH", w / 2.0, h * 0.09, 46.0, gold());
     center_text("Choose a map", w / 2.0, h * 0.09 + 28.0, 17.0, parchment());
-    center_text(
-        selected_diff.desc(),
-        w / 2.0,
-        h * 0.09 + 52.0,
-        15.0,
-        gray(),
-    );
+    center_text(selected_diff.desc(), w / 2.0, h * 0.09 + 52.0, 15.0, gray());
 
     let mouse: Vec2 = mouse_position().into();
     let clicked = is_mouse_button_released(MouseButton::Left);
@@ -1637,9 +1651,7 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
             let army = g
                 .entities
                 .iter()
-                .filter(|e| {
-                    !e.dead && e.owner == Some(g.player) && e.kind.is_military()
-                })
+                .filter(|e| !e.dead && e.owner == Some(g.player) && e.kind.is_military())
                 .count();
             let buildings = g
                 .entities

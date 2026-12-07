@@ -9,7 +9,7 @@ use crate::levels::{LEVELS, Objective};
 use crate::map::{GameMap, Terrain};
 use crate::player::Player;
 use crate::sfx::SfxEvent;
-use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time, hash2};
+use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time};
 
 pub const CARRY_CAP: u32 = 10;
 pub const MAX_POP: u32 = 100;
@@ -180,10 +180,7 @@ impl Game {
         let mut ais = Vec::new();
         for i in 1..=opponents {
             players.push(Player::new(i, true));
-            ais.push(AiState::for_player(
-                seed.wrapping_add(i as u64 * 7919),
-                i,
-            ));
+            ais.push(AiState::for_player(seed.wrapping_add(i as u64 * 7919), i));
         }
         let mut g = Self {
             map: GameMap::new(),
@@ -384,8 +381,7 @@ impl Game {
                     for dy in -(half as i32)..=(half as i32) {
                         for dx in -(half as i32)..=(half as i32) {
                             if (dx * dx + dy * dy) as f32 <= half * half {
-                                self.map
-                                    .set(x as i32 + dx, y as i32 + dy, Terrain::Water);
+                                self.map.set(x as i32 + dx, y as i32 + dy, Terrain::Water);
                             }
                         }
                     }
@@ -457,17 +453,15 @@ impl Game {
                 for _ in 0..40 {
                     let t = water[rng.range(0, water.len() as i32) as usize];
                     // Keep shoals apart from each other.
-                    if used.iter().any(|u| {
-                        (u.0 - t.0).abs() + (u.1 - t.1).abs() < 3
-                    }) {
+                    if used
+                        .iter()
+                        .any(|u| (u.0 - t.0).abs() + (u.1 - t.1).abs() < 3)
+                    {
                         continue;
                     }
                     if self.resource_spot_ok_water(t) {
                         used.push(t);
-                        self.spawn_resource(
-                            kind,
-                            vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5),
-                        );
+                        self.spawn_resource(kind, vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
                         break;
                     }
                 }
@@ -1171,8 +1165,7 @@ impl Game {
             } else {
                 &self.blocked
             };
-            self.map
-                .nearest_walkable_around(grid, min_t, max_t, actor)
+            self.map.nearest_walkable_around(grid, min_t, max_t, actor)
         };
         let Some(goal) = goal else {
             return false;
@@ -1278,9 +1271,21 @@ impl Game {
                 if self.entities[i].kind == Kind::Spearman && target_cavalry {
                     atk *= 2.0;
                 }
+                // Siege engines are built to break walls, not people.
+                let target_building = self
+                    .entity(tid)
+                    .map(|t| t.kind.is_building())
+                    .unwrap_or(false);
+                if s.siege && target_building {
+                    atk *= 3.5;
+                }
                 let fire = self.entities[i].kind == Kind::WarShip && age >= 2;
                 if self.entities[i].kind == Kind::WarShip && age >= 3 {
-                    if self.entity(tid).map(|t| t.kind.is_building()).unwrap_or(false) {
+                    if self
+                        .entity(tid)
+                        .map(|t| t.kind.is_building())
+                        .unwrap_or(false)
+                    {
                         atk *= 1.75;
                     }
                 }
@@ -1766,10 +1771,7 @@ impl Game {
                         .entities
                         .iter()
                         .filter(|e| {
-                            !e.dead
-                                && e.kind == Kind::Wall
-                                && e.owner == owner
-                                && e.is_foundation()
+                            !e.dead && e.kind == Kind::Wall && e.owner == owner && e.is_foundation()
                         })
                         .map(|e| (e.id, e.dist_to(pos)))
                         .filter(|(_, d)| *d <= 8.0)
@@ -1895,6 +1897,8 @@ impl Game {
                     | Kind::Knight
                     | Kind::HorseArcher
                     | Kind::Chariot
+                    | Kind::BatteringRam
+                    | Kind::Catapult
             ),
             Kind::Temple => kind == Kind::Preacher,
             Kind::Dock => matches!(kind, Kind::FishingBoat | Kind::WarShip),
@@ -2571,30 +2575,6 @@ impl Game {
         self.selected.iter().find_map(|id| self.entity(*id))
     }
 
-    pub fn terrain_color(&self, x: i32, y: i32, time: f32) -> Color {
-        let h = hash2(x, y);
-        let v = (h % 13) as f32 - 6.0;
-        match self.map.get(x, y) {
-            Terrain::Grass => Color::new(
-                (0.33 + v * 0.006).clamp(0.0, 1.0),
-                (0.49 + v * 0.008).clamp(0.0, 1.0),
-                (0.27 + v * 0.006).clamp(0.0, 1.0),
-                1.0,
-            ),
-            Terrain::Dirt => Color::new(
-                (0.47 + v * 0.006).clamp(0.0, 1.0),
-                (0.40 + v * 0.006).clamp(0.0, 1.0),
-                (0.28 + v * 0.005).clamp(0.0, 1.0),
-                1.0,
-            ),
-            Terrain::Water => {
-                let shimmer =
-                    ((time * 1.5 + x as f32 * 0.7 + y as f32 * 0.4).sin() * 0.02).max(0.0);
-                Color::new(0.16 + shimmer, 0.33 + shimmer, 0.48 + shimmer, 1.0)
-            }
-        }
-    }
-
     pub fn clock(&self) -> String {
         format_time(self.time)
     }
@@ -3023,8 +3003,10 @@ mod tests {
         }
         g.entities.retain(|e| {
             let p = e.pos;
-            !(p.x >= x0 as f32 && p.x < (x0 + 7) as f32
-                && p.y >= y0 as f32 && p.y < (y0 + 7) as f32)
+            !(p.x >= x0 as f32
+                && p.x < (x0 + 7) as f32
+                && p.y >= y0 as f32
+                && p.y < (y0 + 7) as f32)
         });
         g.rebuild_blocked();
         let fish = g.spawn_resource(Kind::Fish, vec2(x0 as f32 + 4.5, y0 as f32 + 4.5));
@@ -3053,13 +3035,19 @@ mod tests {
         }
         g.entities.retain(|e| {
             let p = e.pos;
-            !(p.x >= x0 as f32 && p.x < (x0 + 6) as f32
-                && p.y >= y0 as f32 && p.y < (y0 + 6) as f32)
+            !(p.x >= x0 as f32
+                && p.x < (x0 + 6) as f32
+                && p.y >= y0 as f32
+                && p.y < (y0 + 6) as f32)
         });
         g.rebuild_blocked();
         let boat = g.spawn_unit(Kind::WarShip, 0, vec2(x0 as f32 + 2.5, y0 as f32 + 2.5));
         // Try to sail to dry land.
-        g.issue_command(&[boat], Command::Move(vec2(x0 as f32 + 20.0, y0 as f32 + 3.0)), 0);
+        g.issue_command(
+            &[boat],
+            Command::Move(vec2(x0 as f32 + 20.0, y0 as f32 + 3.0)),
+            0,
+        );
         step(&mut g, 10.0);
         let p = g.entity(boat).unwrap().pos;
         assert_eq!(
@@ -3078,7 +3066,10 @@ mod tests {
         let victim = g.spawn_unit(Kind::Villager, 1, p + vec2(3.0, 0.0));
         g.issue_command(&[ship], Command::Attack(victim), 0);
         step(&mut g, 20.0);
-        assert!(g.entity(victim).is_none(), "warship failed to sink the villager");
+        assert!(
+            g.entity(victim).is_none(),
+            "warship failed to sink the villager"
+        );
     }
 
     #[test]
@@ -3095,8 +3086,10 @@ mod tests {
         }
         g.entities.retain(|e| {
             let p = e.pos;
-            !(p.x >= x0 as f32 && p.x < (x0 + 6) as f32
-                && p.y >= y0 as f32 && p.y < (y0 + 6) as f32)
+            !(p.x >= x0 as f32
+                && p.x < (x0 + 6) as f32
+                && p.y >= y0 as f32
+                && p.y < (y0 + 6) as f32)
         });
         g.rebuild_blocked();
         let dock = g.spawn_building(Kind::Dock, 0, (x0 - 2, y0 + 1), true);
@@ -3251,12 +3244,17 @@ mod tests {
         while t < 40.0 {
             g.update(1.0 / 30.0);
             t += 1.0 / 30.0;
-            if g.entity(farm).map(|e| e.build_progress >= 1.0).unwrap_or(false) {
+            if g.entity(farm)
+                .map(|e| e.build_progress >= 1.0)
+                .unwrap_or(false)
+            {
                 break;
             }
         }
         assert!(
-            g.entity(farm).map(|e| e.build_progress >= 1.0).unwrap_or(false),
+            g.entity(farm)
+                .map(|e| e.build_progress >= 1.0)
+                .unwrap_or(false),
             "farm never finished"
         );
         let task = g.entity(v).unwrap().task;
@@ -3304,12 +3302,8 @@ mod tests {
         let gate_tile = ring
             .iter()
             .filter_map(|id| {
-                g.entity(*id).map(|e| {
-                    (
-                        e.id,
-                        (e.pos.x.floor() as i32, e.pos.y.floor() as i32),
-                    )
-                })
+                g.entity(*id)
+                    .map(|e| (e.id, (e.pos.x.floor() as i32, e.pos.y.floor() as i32)))
             })
             .find(|(_, t)| t.0 == cx + 3 && t.1 == cy)
             .map(|(id, _)| id)
@@ -3347,12 +3341,17 @@ mod tests {
         while t < 30.0 {
             g.update(1.0 / 30.0);
             t += 1.0 / 30.0;
-            if g.entity(w1).map(|e| e.build_progress >= 1.0).unwrap_or(false) {
+            if g.entity(w1)
+                .map(|e| e.build_progress >= 1.0)
+                .unwrap_or(false)
+            {
                 break;
             }
         }
         assert!(
-            g.entity(w1).map(|e| e.build_progress >= 1.0).unwrap_or(false),
+            g.entity(w1)
+                .map(|e| e.build_progress >= 1.0)
+                .unwrap_or(false),
             "first wall never finished"
         );
         assert_eq!(
@@ -3656,6 +3655,51 @@ mod tests {
         assert!(g.train(barracks, Kind::Chariot));
         step(&mut g, 20.0);
         assert_eq!(g.units_of(0, Kind::Chariot).len(), 1);
+    }
+
+    #[test]
+    fn barracks_trains_siege_vehicles() {
+        let mut g = Game::new(24);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::Barracks, pos).unwrap();
+        let barracks = g.spawn_building(Kind::Barracks, 0, tile, true);
+        g.rebuild_blocked();
+        assert!(Kind::BatteringRam.is_military());
+        assert!(Kind::Catapult.is_military());
+        assert!(g.train(barracks, Kind::BatteringRam));
+        g.players[0].resources = [1000; 4];
+        assert!(g.train(barracks, Kind::Catapult));
+        step(&mut g, 60.0);
+        assert_eq!(g.units_of(0, Kind::BatteringRam).len(), 1);
+        assert_eq!(g.units_of(0, Kind::Catapult).len(), 1);
+    }
+
+    #[test]
+    fn siege_engines_crush_buildings() {
+        let mut g = Game::new(26);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::House, pos).unwrap();
+        let house = g.spawn_building(Kind::House, 1, tile, true);
+        let hpos = g.entity(house).unwrap().pos;
+        let spot = g.nearest_walkable_tile(hpos - vec2(2.5, 0.0)).unwrap();
+        let ram = g.spawn_unit(
+            Kind::BatteringRam,
+            0,
+            vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5),
+        );
+        g.rebuild_blocked();
+        let hp0 = g.entity(house).unwrap().hp;
+        g.issue_command(&[ram], Command::Attack(house), 0);
+        step(&mut g, 10.0);
+        let hp1 = g.entity(house).map(|e| e.hp).unwrap_or(0.0);
+        assert!(
+            hp1 < hp0 - 30.0,
+            "battering ram barely scratched the house: {hp0} -> {hp1}"
+        );
     }
 
     #[test]

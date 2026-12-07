@@ -95,6 +95,8 @@ pub enum Kind {
     Knight,
     HorseArcher,
     Chariot,
+    BatteringRam,
+    Catapult,
     Preacher,
     TownCenter,
     House,
@@ -126,6 +128,8 @@ impl Kind {
                 | Kind::Knight
                 | Kind::HorseArcher
                 | Kind::Chariot
+                | Kind::BatteringRam
+                | Kind::Catapult
                 | Kind::Preacher
                 | Kind::FishingBoat
                 | Kind::WarShip
@@ -150,7 +154,12 @@ impl Kind {
     pub fn is_resource(self) -> bool {
         matches!(
             self,
-            Kind::Tree | Kind::BerryBush | Kind::GoldMine | Kind::StoneMine | Kind::Fish | Kind::Tuna
+            Kind::Tree
+                | Kind::BerryBush
+                | Kind::GoldMine
+                | Kind::StoneMine
+                | Kind::Fish
+                | Kind::Tuna
         )
     }
 
@@ -163,6 +172,8 @@ impl Kind {
                 | Kind::Knight
                 | Kind::HorseArcher
                 | Kind::Chariot
+                | Kind::BatteringRam
+                | Kind::Catapult
                 | Kind::WarShip
         )
     }
@@ -230,6 +241,8 @@ pub struct Stats {
     pub military: bool,
     pub dropoff: bool,
     pub projectile: bool,
+    /// Siege engine: deals heavy bonus damage to buildings.
+    pub siege: bool,
     pub aggro: f32,
 }
 
@@ -253,6 +266,7 @@ impl Default for Stats {
             military: false,
             dropoff: false,
             projectile: false,
+            siege: false,
             aggro: 5.0,
         }
     }
@@ -357,6 +371,40 @@ pub fn stats(kind: Kind) -> Stats {
             train_time: 18.0,
             military: true,
             aggro: 6.0,
+            ..Default::default()
+        },
+        Kind::BatteringRam => Stats {
+            name: "Battering Ram",
+            hp: 220.0,
+            radius: 0.42,
+            speed: 1.6,
+            attack: 16.0,
+            range: 0.9,
+            armor: 3.0,
+            interval: 2.4,
+            pop: 3,
+            cost: [0, 140, 60, 0],
+            train_time: 26.0,
+            military: true,
+            siege: true,
+            aggro: 4.0,
+            ..Default::default()
+        },
+        Kind::Catapult => Stats {
+            name: "Catapult",
+            hp: 90.0,
+            radius: 0.40,
+            speed: 1.5,
+            attack: 22.0,
+            range: 6.5,
+            interval: 4.0,
+            pop: 3,
+            cost: [0, 160, 80, 0],
+            train_time: 30.0,
+            military: true,
+            projectile: true,
+            siege: true,
+            aggro: 6.5,
             ..Default::default()
         },
         Kind::Preacher => Stats {

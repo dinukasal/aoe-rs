@@ -11,13 +11,14 @@ use crate::util::{
 };
 
 pub fn draw_game(g: &Game, cam: &IsoCamera) {
-    clear_background(Color::new(0.04, 0.06, 0.04, 1.0));
+    clear_background(Color::new(0.03, 0.05, 0.04, 1.0));
     draw_terrain(g, cam);
     draw_entities(g, cam);
     draw_projectiles(g, cam);
     draw_fog(g, cam);
     draw_placement(g, cam);
     draw_selection_markers(g, cam);
+    draw_atmosphere(cam);
 }
 
 fn shade(c: Color, k: f32) -> Color {
@@ -33,6 +34,16 @@ fn alpha(c: Color, a: f32) -> Color {
     Color::new(c.r, c.g, c.b, a)
 }
 
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
 fn fill_poly(pts: &[Vec2], color: Color) {
     if pts.len() < 3 {
         return;
@@ -42,14 +53,39 @@ fn fill_poly(pts: &[Vec2], color: Color) {
     }
 }
 
+/// Smooth value noise on the integer lattice (deterministic).
+fn vnoise(x: f32, y: f32) -> f32 {
+    let xi = x.floor();
+    let yi = y.floor();
+    let xf = x - xi;
+    let yf = y - yi;
+    let sx = xf * xf * (3.0 - 2.0 * xf);
+    let sy = yf * yf * (3.0 - 2.0 * yf);
+    let h = |a: i32, b: i32| (hash2(a, b) % 1024) as f32 / 1023.0;
+    let (ix, iy) = (xi as i32, yi as i32);
+    let a = h(ix, iy);
+    let b = h(ix + 1, iy);
+    let c = h(ix, iy + 1);
+    let d = h(ix + 1, iy + 1);
+    let top = a + (b - a) * sx;
+    let bot = c + (d - c) * sx;
+    top + (bot - top) * sy
+}
+
+/// Two octaves of value noise.
+fn fbm(x: f32, y: f32) -> f32 {
+    0.65 * vnoise(x, y) + 0.35 * vnoise(x * 2.03 + 11.3, y * 2.03 - 7.1)
+}
+
 // ---------------------------------------------------------------------------
 // Terrain
 // ---------------------------------------------------------------------------
 
 fn draw_terrain(g: &Game, cam: &IsoCamera) {
     let (x0, y0, x1, y1) = visible_tile_bounds(cam);
-    let hw = TILE_W * 0.5 * cam.zoom;
-    let hh = TILE_H * 0.5 * cam.zoom;
+    let z = cam.zoom;
+    let hw = TILE_W * 0.5 * z;
+    let hh = TILE_H * 0.5 * z;
     for y in y0..=y1 {
         for x in x0..=x1 {
             let c = cam.world_to_screen(vec2(x as f32 + 0.5, y as f32 + 0.5));
@@ -60,44 +96,243 @@ fn draw_terrain(g: &Game, cam: &IsoCamera) {
             {
                 continue;
             }
-            let col = g.terrain_color(x, y, g.time);
-            draw_diamond(c, hw, hh, col);
+            draw_diamond(c, hw + 0.4, hh + 0.4, tile_color(g, x, y));
+            draw_shore(g, x, y, c, hw, hh, z);
+            draw_tile_detail(g, cam, x, y, z);
+        }
+    }
+}
 
-            let h = hash2(x, y);
-            match g.map.get(x, y) {
-                Terrain::Grass if h % 5 == 0 => {
-                    let u = (h % 100) as f32 / 100.0;
-                    let v = ((h >> 8) % 100) as f32 / 100.0;
-                    let p = cam.world_to_screen(vec2(x as f32 + u, y as f32 + v));
-                    let s = cam.zoom;
-                    let tint = Color::new(0.24, 0.38, 0.20, 0.8);
-                    draw_line(p.x, p.y, p.x - 2.0 * s, p.y - 4.0 * s, 1.2 * s, tint);
-                    draw_line(p.x, p.y, p.x + 2.0 * s, p.y - 4.0 * s, 1.2 * s, tint);
+/// Base terrain colour: patchy grass/dirt, depth-shaded animated water and
+/// slowly drifting cloud shadows over everything.
+fn tile_color(g: &Game, x: i32, y: i32) -> Color {
+    let t = g.time;
+    let n = fbm(x as f32 * 0.13, y as f32 * 0.13);
+    let fine = vnoise(x as f32 * 0.9 + 3.1, y as f32 * 0.9 - 1.7);
+    let col = match g.map.get(x, y) {
+        Terrain::Grass => {
+            let k = 0.84 + 0.30 * n;
+            Color::new(
+                0.30 * k + 0.02 * fine,
+                0.47 * k + 0.02 * fine,
+                0.23 * k,
+                1.0,
+            )
+        }
+        Terrain::Dirt => {
+            let k = 0.86 + 0.26 * n;
+            Color::new(0.47 * k, 0.39 * k, 0.26 * k, 1.0)
+        }
+        Terrain::Water => {
+            let mut land = 0;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    if g.map.get(x + dx, y + dy) != Terrain::Water {
+                        land += 1;
+                    }
                 }
-                Terrain::Water if h % 3 == 0 => {
-                    let u = (h % 100) as f32 / 100.0;
-                    let v = ((h >> 8) % 100) as f32 / 100.0;
-                    let p = cam.world_to_screen(vec2(x as f32 + u, y as f32 + v));
-                    let s = cam.zoom;
-                    let shimmer = (g.time * 1.5 + h as f32 * 0.01).sin() * 0.5 + 0.5;
+            }
+            let shore = (land as f32 / 8.0).min(1.0);
+            let wave =
+                ((x as f32 * 0.55 + t * 0.9).sin() * (y as f32 * 0.4 - t * 0.6).cos()) * 0.5 + 0.5;
+            let deep = Color::new(0.08, 0.24, 0.40, 1.0);
+            let shallow = Color::new(0.19, 0.44, 0.53, 1.0);
+            let c = mix(deep, shallow, shore * 0.8 + wave * 0.10);
+            shade(c, 0.94 + wave * 0.10)
+        }
+    };
+    // Drifting cloud shadows.
+    let cl = fbm(x as f32 * 0.045 + t * 0.012, y as f32 * 0.045 - t * 0.008);
+    let shadow = ((cl - 0.52) / 0.48).clamp(0.0, 1.0);
+    shade(col, 1.0 - 0.18 * shadow)
+}
+
+/// Shoreline treatment: wet sand on land, foam on water.
+fn draw_shore(g: &Game, x: i32, y: i32, c: Vec2, hw: f32, hh: f32, z: f32) {
+    let top = vec2(c.x, c.y - hh);
+    let right = vec2(c.x + hw, c.y);
+    let bottom = vec2(c.x, c.y + hh);
+    let left = vec2(c.x - hw, c.y);
+    // Each neighbour and the shared edge of this diamond.
+    let neighbors = [
+        ((0, -1), [top, right]),
+        ((1, 0), [right, bottom]),
+        ((0, 1), [bottom, left]),
+        ((-1, 0), [left, top]),
+    ];
+    let water = g.map.get(x, y) == Terrain::Water;
+    for ((dx, dy), edge) in neighbors {
+        let other = g.map.get(x + dx, y + dy);
+        if water && other != Terrain::Water {
+            let pulse = 0.5 + 0.5 * (g.time * 1.8 + (x * 3 + y * 5) as f32 * 0.17).sin();
+            let a = edge[0] + (c - edge[0]) * 0.07;
+            let b = edge[1] + (c - edge[1]) * 0.07;
+            draw_line(
+                a.x,
+                a.y,
+                b.x,
+                b.y,
+                2.4 * z,
+                Color::new(0.86, 0.94, 0.96, 0.16 + 0.18 * pulse),
+            );
+            let a2 = edge[0] + (c - edge[0]) * 0.18;
+            let b2 = edge[1] + (c - edge[1]) * 0.18;
+            draw_line(
+                a2.x,
+                a2.y,
+                b2.x,
+                b2.y,
+                1.2 * z,
+                Color::new(0.80, 0.90, 0.94, 0.08 + 0.10 * pulse),
+            );
+        } else if !water && other == Terrain::Water {
+            let inset = 0.22;
+            let a = edge[0];
+            let b = edge[1];
+            let a2 = a + (c - a) * inset;
+            let b2 = b + (c - b) * inset;
+            fill_poly(&[a, b, b2, a2], Color::new(0.56, 0.51, 0.33, 0.55));
+            draw_line(
+                a.x,
+                a.y,
+                b.x,
+                b.y,
+                1.4 * z,
+                Color::new(0.40, 0.42, 0.28, 0.55),
+            );
+        }
+    }
+}
+
+/// Scatter of small details: grass tufts, flowers, pebbles, water sparkles.
+fn draw_tile_detail(g: &Game, cam: &IsoCamera, x: i32, y: i32, z: f32) {
+    let h = hash2(x, y);
+    let h2 = hash2(x * 7 + 3, y * 13 - 5);
+    let u = (h2 % 1000) as f32 / 1000.0;
+    let v = ((h2 >> 10) % 1000) as f32 / 1000.0;
+    let p = cam.world_to_screen(vec2(x as f32 + u, y as f32 + v));
+    match g.map.get(x, y) {
+        Terrain::Grass => {
+            if h % 6 == 0 {
+                let sway = (g.time * 1.6 + x as f32 * 0.7 + y as f32).sin() * 0.8 * z;
+                let tint = Color::new(0.22, 0.36, 0.17, 0.85);
+                for k in -1i32..=1 {
                     draw_line(
-                        p.x - 6.0 * s,
+                        p.x + k as f32 * 1.3 * z,
                         p.y,
-                        p.x + 6.0 * s,
-                        p.y,
-                        1.4 * s,
-                        Color::new(0.65, 0.82, 0.95, 0.25 + 0.25 * shimmer),
+                        p.x + k as f32 * 1.9 * z + sway,
+                        p.y - (3.5 + k.abs() as f32) * z,
+                        1.0 * z,
+                        tint,
                     );
                 }
-                _ => {}
+            }
+            if h % 37 == 0 {
+                let petal = match h % 3 {
+                    0 => Color::new(0.95, 0.90, 0.55, 1.0),
+                    1 => Color::new(0.92, 0.62, 0.75, 1.0),
+                    _ => Color::new(0.85, 0.88, 0.95, 1.0),
+                };
+                draw_circle(p.x, p.y - 2.0 * z, 1.6 * z, petal);
+                draw_circle(
+                    p.x,
+                    p.y - 2.0 * z,
+                    0.7 * z,
+                    Color::new(0.95, 0.75, 0.25, 1.0),
+                );
+            }
+            if h % 61 == 0 {
+                draw_ellipse_fill(p, 3.0 * z, 1.6 * z, Color::new(0.36, 0.35, 0.32, 1.0));
+                draw_ellipse_fill(
+                    p + vec2(-0.6 * z, -0.5 * z),
+                    1.4 * z,
+                    0.7 * z,
+                    Color::new(0.52, 0.51, 0.47, 1.0),
+                );
             }
         }
+        Terrain::Dirt => {
+            if h % 9 == 0 {
+                draw_ellipse_fill(p, 2.2 * z, 1.1 * z, Color::new(0.34, 0.28, 0.18, 0.9));
+            }
+            if h % 23 == 0 {
+                draw_ellipse_fill(
+                    p + vec2(1.0 * z, -1.0 * z),
+                    1.2 * z,
+                    0.8 * z,
+                    Color::new(0.60, 0.53, 0.38, 0.9),
+                );
+            }
+        }
+        Terrain::Water => {
+            if h % 4 == 0 {
+                let shimmer = (g.time * 1.5 + h as f32 * 0.01).sin() * 0.5 + 0.5;
+                draw_line(
+                    p.x - 6.0 * z,
+                    p.y,
+                    p.x + 6.0 * z,
+                    p.y,
+                    1.4 * z,
+                    Color::new(0.65, 0.82, 0.95, 0.18 + 0.22 * shimmer),
+                );
+            }
+            if h % 29 == 0 {
+                let glint = (g.time * 2.2 + h as f32 * 0.05).sin();
+                if glint > 0.3 {
+                    draw_circle(p.x, p.y, 1.4 * z, Color::new(0.95, 0.98, 1.0, 0.35 * glint));
+                }
+            }
+        }
+    }
+}
+
+/// Soft vignette and a warm sunlight grade over the finished world.
+fn draw_atmosphere(cam: &IsoCamera) {
+    let vp = cam.viewport;
+    draw_rectangle(0.0, 0.0, vp.x, vp.y, Color::new(1.0, 0.86, 0.55, 0.018));
+    let steps = 28;
+    let th = 7.0;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let a = 0.20 * t * t;
+        let col = Color::new(0.0, 0.0, 0.0, a);
+        let d = i as f32 * th;
+        draw_rectangle(0.0, d, vp.x, th + 0.5, col);
+        draw_rectangle(0.0, vp.y - d - th, vp.x, th + 0.5, col);
+        draw_rectangle(d, 0.0, th + 0.5, vp.y, col);
+        draw_rectangle(vp.x - d - th, 0.0, th + 0.5, vp.y, col);
     }
 }
 
 // ---------------------------------------------------------------------------
 // Entities
 // ---------------------------------------------------------------------------
+
+/// Layered contact shadow plus a pulsing selection ring in the owner's
+/// colours. Used by every drawable entity so the whole game shares one look.
+fn ground_deco(g: &Game, s: Vec2, z: f32, owner: u32, selected: bool, rx: f32, ry: f32) {
+    draw_ellipse_fill(
+        vec2(s.x + 2.0 * z, s.y + 1.0 * z),
+        rx * 1.08,
+        ry * 1.05,
+        Color::new(0.0, 0.0, 0.0, 0.15),
+    );
+    draw_ellipse_fill(s, rx * 0.72, ry * 0.72, Color::new(0.0, 0.0, 0.0, 0.22));
+    if selected {
+        let pulse = 0.5 + 0.5 * (g.time * 3.0).sin();
+        draw_ellipse_ring(s, rx * 1.4, ry * 1.7, 1.5, alpha(player_color(owner), 0.30));
+        draw_ellipse_ring(
+            s,
+            rx * 1.25 + 1.5 * pulse * z,
+            ry * 1.45 + 0.8 * pulse * z,
+            2.0,
+            alpha(gold(), 0.72 + 0.28 * pulse),
+        );
+    }
+}
 
 fn draw_entities(g: &Game, cam: &IsoCamera) {
     let mut list: Vec<(f32, usize)> = Vec::new();
@@ -137,6 +372,14 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
         draw_chariot(g, cam, e);
         return;
     }
+    if e.kind == Kind::BatteringRam {
+        draw_battering_ram(g, cam, e);
+        return;
+    }
+    if e.kind == Kind::Catapult {
+        draw_catapult(g, cam, e);
+        return;
+    }
     if e.kind.is_cavalry() {
         draw_cavalry(g, cam, e);
         return;
@@ -144,29 +387,46 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     let s = cam.world_to_screen(e.pos);
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
-    let col = player_color(owner);
-    let dark = shade(col, 0.45);
     let selected = g.selected.contains(&e.id);
     let walking = e.path_i < e.path.len();
+    let attacking =
+        matches!(e.task.kind, TaskKind::Attack | TaskKind::AttackMove) && e.path_i >= e.path.len();
+    let phase = e.anim + e.id as f32 * 0.37;
     let bob = if walking {
         (e.anim * 11.0).sin().abs() * 2.0 * z
     } else {
+        ((g.time * 2.2 + phase).sin() * 0.5 + 0.5) * 0.7 * z
+    };
+    let lean = if attacking {
+        (phase * 14.0).sin() * 1.3 * z
+    } else {
         0.0
     };
-    let base = vec2(s.x, s.y - bob);
+    let base = vec2(s.x + lean, s.y - bob);
     let skin = Color::new(0.85, 0.68, 0.52, 1.0);
-
-    // Shadow.
-    draw_ellipse_fill(
-        vec2(s.x, s.y),
-        12.0 * z,
-        5.0 * z,
-        Color::new(0.0, 0.0, 0.0, 0.25),
+    let hurt = (e.attacked_timer * 5.0).clamp(0.0, 1.0);
+    let col = mix(
+        player_color(owner),
+        Color::new(1.0, 0.35, 0.25, 1.0),
+        hurt * 0.55,
     );
+    let dark = shade(col, 0.45);
 
-    if selected {
-        draw_ellipse_ring(vec2(s.x, s.y), 16.0 * z, 8.0 * z, 2.0, gold());
+    // Dust kicked up while walking.
+    if walking {
+        let ph = (e.anim * 2.2).fract();
+        for k in 0..2 {
+            let t = (ph + k as f32 * 0.5).fract();
+            draw_circle(
+                s.x - 4.0 * z + k as f32 * 8.0 * z,
+                s.y - 1.0 * z,
+                (1.8 + 3.2 * t) * z,
+                Color::new(0.58, 0.51, 0.38, 0.20 * (1.0 - t)),
+            );
+        }
     }
+
+    ground_deco(g, s, z, owner, selected, 12.0 * z, 5.0 * z);
 
     // Legs.
     let stride = if walking {
@@ -198,9 +458,30 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_rectangle(
         base.x - 5.5 * z,
         torso_top,
+        2.2 * z,
+        10.0 * z,
+        shade(col, 1.16),
+    );
+    draw_rectangle(
+        base.x + 3.3 * z,
+        torso_top,
+        2.2 * z,
+        10.0 * z,
+        shade(col, 0.72),
+    );
+    draw_rectangle(
+        base.x - 5.5 * z,
+        torso_top,
         11.0 * z,
-        2.0 * z,
-        shade(col, 1.25),
+        1.8 * z,
+        shade(col, 1.30),
+    );
+    draw_rectangle(
+        base.x - 5.5 * z,
+        torso_top + 8.2 * z,
+        11.0 * z,
+        1.8 * z,
+        shade(col, 0.62),
     );
 
     // Belt.
@@ -216,6 +497,18 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     // Head.
     let head = vec2(base.x, torso_top - 4.0 * z);
     draw_circle(head.x, head.y, 4.0 * z, skin);
+    draw_circle(
+        head.x - 1.2 * z,
+        head.y - 1.3 * z,
+        1.6 * z,
+        shade(skin, 1.10),
+    );
+    draw_circle(
+        head.x + 1.4 * z,
+        head.y + 1.2 * z,
+        1.5 * z,
+        shade(skin, 0.78),
+    );
 
     match e.kind {
         Kind::Villager => {
@@ -366,12 +659,7 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
                 Color::new(0.95, 0.87, 0.55, 0.9),
             );
             // Hood.
-            draw_circle(
-                head.x,
-                head.y - 1.0 * z,
-                4.8 * z,
-                shade(col, 1.18),
-            );
+            draw_circle(head.x, head.y - 1.0 * z, 4.8 * z, shade(col, 1.18));
             // Staff with a softly pulsing orb.
             let sx = base.x + 8.0 * z;
             draw_line(
@@ -437,12 +725,7 @@ fn draw_horse(base: Vec2, z: f32, stride: f32, horse: Color, horse_dark: Color, 
     }
 
     // Body, neck, head and tail.
-    draw_ellipse_fill(
-        vec2(base.x, base.y - 11.0 * z),
-        11.0 * z,
-        5.0 * z,
-        horse,
-    );
+    draw_ellipse_fill(vec2(base.x, base.y - 11.0 * z), 11.0 * z, 5.0 * z, horse);
     draw_line(
         base.x + 8.0 * z,
         base.y - 13.0 * z,
@@ -461,7 +744,13 @@ fn draw_horse(base: Vec2, z: f32, stride: f32, horse: Color, horse_dark: Color, 
         horse_dark,
     );
     // Saddle blanket in the owner's colour.
-    draw_rectangle(base.x - 4.0 * z, base.y - 17.0 * z, 8.0 * z, 3.0 * z, saddle);
+    draw_rectangle(
+        base.x - 4.0 * z,
+        base.y - 17.0 * z,
+        8.0 * z,
+        3.0 * z,
+        saddle,
+    );
 }
 
 fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
@@ -486,16 +775,7 @@ fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
     let horse_dark = shade(horse, 0.7);
     let skin = Color::new(0.85, 0.68, 0.52, 1.0);
 
-    // Shadow and selection.
-    draw_ellipse_fill(
-        vec2(s.x, s.y),
-        16.0 * z,
-        6.0 * z,
-        Color::new(0.0, 0.0, 0.0, 0.25),
-    );
-    if selected {
-        draw_ellipse_ring(vec2(s.x, s.y), 20.0 * z, 9.0 * z, 2.0, gold());
-    }
+    ground_deco(g, s, z, owner, selected, 15.0 * z, 6.0 * z);
 
     // Four legs, alternating stride.
     draw_horse(base, z, stride, horse, horse_dark, col);
@@ -523,14 +803,13 @@ fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
             1.8 * z,
             Color::new(0.82, 0.84, 0.88, 1.0),
         );
-        draw_circle(base.x - 5.0 * z, base.y - 24.0 * z, 4.0 * z, shade(col, 0.8));
-        draw_circle_lines(
+        draw_circle(
             base.x - 5.0 * z,
             base.y - 24.0 * z,
             4.0 * z,
-            1.0,
-            gold(),
+            shade(col, 0.8),
         );
+        draw_circle_lines(base.x - 5.0 * z, base.y - 24.0 * z, 4.0 * z, 1.0, gold());
     } else {
         // Recurve bow.
         let bx = base.x + 5.0 * z;
@@ -576,22 +855,19 @@ fn draw_chariot(g: &Game, cam: &IsoCamera, e: &Entity) {
     let skin = Color::new(0.85, 0.68, 0.52, 1.0);
     let wood = Color::new(0.47, 0.31, 0.17, 1.0);
 
-    // Shadow and selection ring.
-    draw_ellipse_fill(
-        vec2(s.x, s.y),
-        19.0 * z,
-        6.5 * z,
-        Color::new(0.0, 0.0, 0.0, 0.25),
-    );
-    if selected {
-        draw_ellipse_ring(vec2(s.x, s.y), 23.0 * z, 10.0 * z, 2.0, gold());
-    }
+    ground_deco(g, s, z, owner, selected, 18.0 * z, 6.5 * z);
 
     // Cart body behind the horse.
     let cx = base.x - 9.0 * z;
     let cart_top = base.y - 20.0 * z;
     draw_rectangle(cx - 12.0 * z, cart_top, 24.0 * z, 13.0 * z, wood);
-    draw_rectangle(cx - 12.0 * z, cart_top, 24.0 * z, 3.0 * z, shade(wood, 1.35));
+    draw_rectangle(
+        cx - 12.0 * z,
+        cart_top,
+        24.0 * z,
+        3.0 * z,
+        shade(wood, 1.35),
+    );
     // Canopy in the owner's colour.
     draw_triangle(
         vec2(cx - 12.0 * z, cart_top),
@@ -646,6 +922,280 @@ fn draw_chariot(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, s, z, selected, 40.0 * z);
 }
 
+/// A wheeled timber shed with a swinging iron-headed ram.
+fn draw_battering_ram(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let s = cam.world_to_screen(e.pos);
+    let z = cam.zoom;
+    let owner = e.owner.unwrap_or(0);
+    let col = player_color(owner);
+    let selected = g.selected.contains(&e.id);
+    let walking = e.path_i < e.path.len();
+    let attacking = matches!(e.task.kind, TaskKind::Attack) && !walking;
+    let swing = if attacking {
+        (e.anim * 9.0).sin().abs() * 6.0 * z
+    } else {
+        (e.anim * 2.0).sin() * 0.6 * z
+    };
+    ground_deco(g, s, z, owner, selected, 16.0 * z, 6.0 * z);
+
+    // Wheels with turning spokes.
+    for wx in [-10.0f32, 10.0] {
+        let wc = vec2(s.x + wx * z, s.y - 2.0 * z);
+        draw_circle(wc.x, wc.y, 5.0 * z, Color::new(0.26, 0.17, 0.10, 1.0));
+        draw_circle(wc.x, wc.y, 3.2 * z, Color::new(0.55, 0.40, 0.23, 1.0));
+        let a = e.anim * 3.0 + wx * 0.13;
+        draw_line(
+            wc.x - a.cos() * 3.0 * z,
+            wc.y - a.sin() * 3.0 * z,
+            wc.x + a.cos() * 3.0 * z,
+            wc.y + a.sin() * 3.0 * z,
+            1.0,
+            Color::new(0.26, 0.17, 0.10, 1.0),
+        );
+    }
+
+    // Timber body and roof.
+    let top = s.y - 22.0 * z;
+    draw_rectangle(
+        s.x - 14.0 * z,
+        top,
+        28.0 * z,
+        16.0 * z,
+        Color::new(0.45, 0.32, 0.18, 1.0),
+    );
+    draw_rectangle(
+        s.x - 14.0 * z,
+        top,
+        28.0 * z,
+        3.0 * z,
+        Color::new(0.58, 0.43, 0.25, 1.0),
+    );
+    // Hide canopy in the owner's colour.
+    fill_poly(
+        &[
+            vec2(s.x - 15.0 * z, top),
+            vec2(s.x + 15.0 * z, top),
+            vec2(s.x + 12.0 * z, top - 9.0 * z),
+            vec2(s.x - 12.0 * z, top - 9.0 * z),
+        ],
+        shade(col, 0.9),
+    );
+    for k in -1i32..=1 {
+        draw_line(
+            s.x + k as f32 * 7.0 * z,
+            top - 8.5 * z,
+            s.x + k as f32 * 7.0 * z,
+            top,
+            0.8,
+            shade(col, 0.65),
+        );
+    }
+
+    // The ram itself: a log slung on ropes.
+    let log_y = s.y - 8.0 * z;
+    draw_line(
+        s.x - 12.0 * z,
+        top,
+        s.x - 10.0 * z + swing,
+        log_y - 2.0 * z,
+        1.0,
+        Color::new(0.30, 0.25, 0.16, 1.0),
+    );
+    draw_line(
+        s.x + 12.0 * z,
+        top,
+        s.x + 10.0 * z + swing,
+        log_y - 2.0 * z,
+        1.0,
+        Color::new(0.30, 0.25, 0.16, 1.0),
+    );
+    draw_rectangle(
+        s.x - 13.0 * z + swing,
+        log_y - 1.5 * z,
+        26.0 * z,
+        3.5 * z,
+        Color::new(0.40, 0.28, 0.15, 1.0),
+    );
+    draw_line(
+        s.x - 13.0 * z + swing,
+        log_y,
+        s.x + 13.0 * z + swing,
+        log_y,
+        0.8,
+        Color::new(0.55, 0.40, 0.22, 1.0),
+    );
+    fill_poly(
+        &[
+            vec2(s.x + 13.0 * z + swing, log_y - 3.0 * z),
+            vec2(s.x + 17.0 * z + swing, log_y - 1.5 * z),
+            vec2(s.x + 17.0 * z + swing, log_y + 2.0 * z),
+            vec2(s.x + 13.0 * z + swing, log_y + 2.0 * z),
+        ],
+        Color::new(0.60, 0.62, 0.66, 1.0),
+    );
+
+    // Pennant.
+    let wave = (g.time * 5.0 + e.id as f32).sin() * 0.3;
+    draw_line(
+        s.x,
+        top - 9.0 * z,
+        s.x,
+        top - 20.0 * z,
+        1.2,
+        Color::new(0.25, 0.20, 0.14, 1.0),
+    );
+    fill_poly(
+        &[
+            vec2(s.x, top - 20.0 * z),
+            vec2(s.x + (8.0 + wave * 4.0) * z, top - 18.0 * z),
+            vec2(s.x, top - 15.0 * z),
+        ],
+        col,
+    );
+
+    // Impact dust.
+    if attacking {
+        let p = (e.anim * 2.0).fract();
+        draw_circle(
+            s.x + 18.0 * z,
+            s.y - 6.0 * z,
+            (2.0 + p * 4.0) * z,
+            Color::new(0.70, 0.64, 0.50, 0.25 * (1.0 - p)),
+        );
+    }
+    draw_hp_bar(e, s, z, selected, 36.0 * z);
+}
+
+/// A wooden torsion catapult with a throwing arm and sling.
+fn draw_catapult(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let s = cam.world_to_screen(e.pos);
+    let z = cam.zoom;
+    let owner = e.owner.unwrap_or(0);
+    let col = player_color(owner);
+    let selected = g.selected.contains(&e.id);
+    let walking = e.path_i < e.path.len();
+    let attacking = matches!(e.task.kind, TaskKind::Attack | TaskKind::AttackMove) && !walking;
+    ground_deco(g, s, z, owner, selected, 15.0 * z, 6.0 * z);
+
+    let wood = Color::new(0.47, 0.33, 0.19, 1.0);
+    let wood_lit = Color::new(0.60, 0.45, 0.26, 1.0);
+    let wood_dark = Color::new(0.31, 0.21, 0.12, 1.0);
+
+    // Wheels.
+    for wx in [-9.0f32, 9.0] {
+        let wc = vec2(s.x + wx * z, s.y - 2.0 * z);
+        draw_circle(wc.x, wc.y, 4.6 * z, wood_dark);
+        draw_circle(wc.x, wc.y, 2.8 * z, wood);
+        let a = e.anim * 2.4 + wx * 0.15;
+        draw_line(
+            wc.x - a.cos() * 2.6 * z,
+            wc.y - a.sin() * 2.6 * z,
+            wc.x + a.cos() * 2.6 * z,
+            wc.y + a.sin() * 2.6 * z,
+            0.9,
+            wood_dark,
+        );
+    }
+
+    // Base beam.
+    draw_rectangle(s.x - 13.0 * z, s.y - 6.0 * z, 26.0 * z, 4.0 * z, wood);
+    draw_rectangle(s.x - 13.0 * z, s.y - 6.0 * z, 26.0 * z, 1.2 * z, wood_lit);
+
+    // A-frame.
+    let pivot = vec2(s.x, s.y - 15.0 * z);
+    draw_line(
+        s.x - 9.0 * z,
+        s.y - 5.0 * z,
+        pivot.x - 1.0 * z,
+        pivot.y,
+        2.2 * z,
+        wood,
+    );
+    draw_line(
+        s.x + 9.0 * z,
+        s.y - 5.0 * z,
+        pivot.x + 1.0 * z,
+        pivot.y,
+        2.2 * z,
+        wood,
+    );
+    draw_line(
+        s.x - 5.0 * z,
+        s.y - 10.0 * z,
+        s.x + 5.0 * z,
+        s.y - 10.0 * z,
+        1.2 * z,
+        wood_dark,
+    );
+
+    // Arm: cocked back while idle, snapping forward on the attack.
+    let throw = if attacking {
+        let t = (e.anim * 2.6).fract();
+        if t < 0.15 {
+            -0.85
+        } else {
+            -0.85 + ((t - 0.15) / 0.35).min(1.0) * 1.9
+        }
+    } else {
+        -0.75 + (e.anim * 0.8).sin() * 0.05
+    };
+    let arm_len = 20.0 * z;
+    let tip = pivot + vec2(throw.sin(), -throw.cos()) * arm_len;
+    let back = pivot - vec2(throw.sin(), -throw.cos()) * 8.0 * z;
+    draw_line(pivot.x, pivot.y, tip.x, tip.y, 2.4 * z, wood_lit);
+    // Counterweight.
+    draw_rectangle(
+        back.x - 3.0 * z,
+        back.y - 2.0 * z,
+        6.0 * z,
+        6.0 * z,
+        wood_dark,
+    );
+    // Sling and stone.
+    draw_line(
+        tip.x,
+        tip.y,
+        tip.x - 4.0 * z,
+        tip.y + 6.0 * z,
+        0.8,
+        Color::new(0.75, 0.72, 0.60, 0.9),
+    );
+    draw_circle(
+        tip.x - 4.0 * z,
+        tip.y + 6.0 * z,
+        2.0 * z,
+        Color::new(0.45, 0.44, 0.42, 1.0),
+    );
+    // Rope winch.
+    draw_circle(s.x - 8.0 * z, s.y - 8.0 * z, 2.2 * z, wood_dark);
+    draw_circle_lines(
+        s.x - 8.0 * z,
+        s.y - 8.0 * z,
+        1.4 * z,
+        0.8,
+        Color::new(0.7, 0.68, 0.6, 1.0),
+    );
+
+    // Owner banner.
+    draw_line(
+        s.x + 11.0 * z,
+        s.y - 6.0 * z,
+        s.x + 11.0 * z,
+        s.y - 20.0 * z,
+        1.1,
+        wood_dark,
+    );
+    fill_poly(
+        &[
+            vec2(s.x + 11.0 * z, s.y - 20.0 * z),
+            vec2(s.x + 19.0 * z, s.y - 18.5 * z),
+            vec2(s.x + 11.0 * z, s.y - 16.0 * z),
+        ],
+        col,
+    );
+    draw_hp_bar(e, s, z, selected, 32.0 * z);
+}
+
 fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
     let s = cam.world_to_screen(e.pos);
     let z = cam.zoom;
@@ -658,16 +1208,16 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
     let bob = (e.anim * 2.2 + e.id as f32).sin() * 1.2 * z;
     let c = vec2(s.x, s.y + bob);
 
-    // Wake / shadow.
-    draw_ellipse_fill(
-        vec2(s.x, s.y + 3.0 * z),
-        16.0 * z * scale,
-        6.0 * z,
-        Color::new(0.0, 0.0, 0.0, 0.22),
+    // Wake rings on the water.
+    let wake = (g.time * 1.4 + e.id as f32).fract();
+    draw_ellipse_ring(
+        vec2(s.x, s.y + 2.0 * z),
+        (14.0 + wake * 8.0) * z * scale,
+        (5.0 + wake * 3.0) * z,
+        1.0,
+        Color::new(0.85, 0.93, 0.97, 0.22 * (1.0 - wake)),
     );
-    if selected {
-        draw_ellipse_ring(vec2(s.x, s.y), 20.0 * z * scale, 9.0 * z, 2.0, gold());
-    }
+    ground_deco(g, s, z, owner, selected, 15.0 * z * scale, 6.0 * z);
 
     // Hull.
     let hl = 14.0 * z * scale;
@@ -790,14 +1340,23 @@ fn draw_hp_bar(e: &Entity, s: Vec2, z: f32, selected: bool, height: f32) {
         return;
     }
     let w = 22.0 * z;
+    let bh = 4.0 * z;
     let y = s.y - height;
-    let f = e.hp_frac();
+    let f = e.hp_frac().clamp(0.0, 1.0);
+    // Frame and backing.
     draw_rectangle(
-        s.x - w / 2.0 - 1.0,
-        y - 1.0,
-        w + 2.0,
-        4.0 * z + 2.0,
-        Color::new(0.0, 0.0, 0.0, 0.65),
+        s.x - w / 2.0 - 1.5,
+        y - 1.5,
+        w + 3.0,
+        bh + 3.0,
+        Color::new(0.0, 0.0, 0.0, 0.70),
+    );
+    draw_rectangle(
+        s.x - w / 2.0 - 0.5,
+        y - 0.5,
+        w + 1.0,
+        bh + 1.0,
+        Color::new(0.14, 0.12, 0.09, 0.9),
     );
     let col = if f > 0.6 {
         Color::new(0.35, 0.82, 0.35, 1.0)
@@ -806,7 +1365,34 @@ fn draw_hp_bar(e: &Entity, s: Vec2, z: f32, selected: bool, height: f32) {
     } else {
         Color::new(0.9, 0.25, 0.2, 1.0)
     };
-    draw_rectangle(s.x - w / 2.0, y, w * f, 4.0 * z, col);
+    draw_rectangle(s.x - w / 2.0, y, w * f, bh, col);
+    // Glossy top highlight.
+    draw_rectangle(s.x - w / 2.0, y, w * f, bh * 0.4, shade(col, 1.28));
+    // Quarter ticks.
+    for k in 1..4 {
+        let tx = s.x - w / 2.0 + w * k as f32 / 4.0;
+        draw_line(tx, y, tx, y + bh, 1.0, Color::new(0.0, 0.0, 0.0, 0.28));
+    }
+    // Rounded caps.
+    draw_circle(s.x - w / 2.0, y + bh / 2.0, bh / 2.0, col);
+    draw_circle(s.x - w / 2.0 + w * f, y + bh / 2.0, bh / 2.0, col);
+}
+
+/// Rising smoke puffs for inhabited buildings.
+fn draw_smoke(origin: Vec2, z: f32, time: f32, seed: f32) {
+    for k in 0..3 {
+        let p = (time * 0.22 + k as f32 / 3.0 + seed * 0.137).fract();
+        let x = origin.x + (p * 5.0 + seed).sin() * 3.0 * z + p * 7.0 * z;
+        let y = origin.y - p * 34.0 * z;
+        let r = (2.0 + p * 6.0) * z;
+        draw_circle(x, y, r, Color::new(0.80, 0.80, 0.78, 0.20 * (1.0 - p)));
+        draw_circle(
+            x - r * 0.3,
+            y - r * 0.3,
+            r * 0.55,
+            Color::new(0.90, 0.90, 0.88, 0.12 * (1.0 - p)),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -817,15 +1403,7 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
     let s = cam.world_to_screen(e.pos);
     let z = cam.zoom;
     let selected = g.selected.contains(&e.id);
-    draw_ellipse_fill(
-        vec2(s.x, s.y),
-        12.0 * z,
-        5.0 * z,
-        Color::new(0.0, 0.0, 0.0, 0.22),
-    );
-    if selected {
-        draw_ellipse_ring(vec2(s.x, s.y), 16.0 * z, 8.0 * z, 2.0, gold());
-    }
+    ground_deco(g, s, z, e.owner.unwrap_or(0), selected, 12.0 * z, 5.0 * z);
     let frac = if e.kind.is_resource() {
         (e.amount as f32 / resource_amount(e.kind).max(1) as f32).clamp(0.25, 1.0)
     } else {
@@ -833,68 +1411,79 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
     };
     match e.kind {
         Kind::Tree => {
-            let h = 26.0 * z * (0.7 + 0.3 * frac);
-            draw_rectangle(
-                s.x - 2.5 * z,
+            let h = 26.0 * z * (0.72 + 0.28 * frac);
+            let th = hash2(e.id as i32, 77);
+            let sway = (g.time * 1.1 + e.id as f32 * 0.9).sin() * 0.7 * z;
+            let trunk = Color::new(0.34, 0.22, 0.12, 1.0);
+            let trunk_lit = Color::new(0.48, 0.33, 0.19, 1.0);
+            fill_poly(
+                &[
+                    vec2(s.x - 3.0 * z, s.y),
+                    vec2(s.x + 3.0 * z, s.y),
+                    vec2(s.x + 2.0 * z, s.y - h * 0.6),
+                    vec2(s.x - 2.0 * z, s.y - h * 0.6),
+                ],
+                trunk,
+            );
+            draw_line(
+                s.x - 1.6 * z,
+                s.y,
+                s.x - 1.2 * z,
                 s.y - h * 0.55,
-                5.0 * z,
-                h * 0.55,
-                Color::new(0.36, 0.24, 0.14, 1.0),
+                1.0 * z,
+                trunk_lit,
             );
-            draw_circle(
-                s.x,
-                s.y - h * 0.75,
-                12.0 * z,
-                Color::new(0.16, 0.34, 0.16, 1.0),
-            );
-            draw_circle(
-                s.x - 7.0 * z,
-                s.y - h * 0.55,
-                8.0 * z,
-                Color::new(0.20, 0.40, 0.18, 1.0),
-            );
-            draw_circle(
-                s.x + 7.0 * z,
-                s.y - h * 0.58,
-                8.0 * z,
-                Color::new(0.19, 0.38, 0.17, 1.0),
-            );
-            draw_circle(
-                s.x + 2.0 * z,
-                s.y - h * 0.88,
-                8.0 * z,
-                Color::new(0.26, 0.47, 0.22, 1.0),
-            );
-            draw_circle(
-                s.x - 3.0 * z,
-                s.y - h * 0.78,
-                6.0 * z,
-                Color::new(0.24, 0.45, 0.20, 1.0),
-            );
+            let cx = s.x + sway;
+            let cy = s.y - h * 0.72;
+            let leaf_dark = Color::new(0.10, 0.26, 0.11, 1.0);
+            let leaf_mid = Color::new(0.16, 0.36, 0.15, 1.0);
+            let leaf_lit = Color::new(0.29, 0.50, 0.22, 1.0);
+            let jitter = |k: usize| ((th >> (k * 3)) % 7) as f32 * 0.6 * z - 2.0 * z;
+            for (dx, dy, r, c) in [
+                (-8.0, 2.0, 8.0, leaf_dark),
+                (8.0, 2.5, 8.5, leaf_dark),
+                (0.0, 4.5, 9.0, leaf_dark),
+                (-6.0, -2.0, 8.0, leaf_mid),
+                (6.0, -1.5, 8.0, leaf_mid),
+                (0.0, -6.0, 9.5, leaf_mid),
+                (-3.0, -8.5, 6.5, leaf_lit),
+                (3.0, -8.0, 6.0, leaf_lit),
+            ] {
+                draw_circle(cx + dx * z + jitter(dx as usize), cy + dy * z, r * z, c);
+            }
+            for k in 0..5 {
+                let a = k as f32 * 2.4 + th as f32 * 0.01;
+                draw_circle(
+                    cx + a.cos() * 6.0 * z,
+                    cy + a.sin() * 5.0 * z - 2.0 * z,
+                    0.9 * z,
+                    Color::new(0.38, 0.60, 0.28, 0.8),
+                );
+            }
         }
         Kind::BerryBush => {
-            draw_circle(
-                s.x,
-                s.y - 7.0 * z,
-                10.0 * z,
-                Color::new(0.22, 0.40, 0.20, 1.0),
-            );
-            draw_circle(
-                s.x - 6.0 * z,
-                s.y - 4.0 * z,
-                7.0 * z,
-                Color::new(0.25, 0.44, 0.22, 1.0),
-            );
-            draw_circle(
-                s.x + 6.0 * z,
-                s.y - 4.0 * z,
-                7.0 * z,
-                Color::new(0.20, 0.38, 0.18, 1.0),
-            );
-            for k in 0..6 {
+            let sway = (g.time * 1.4 + e.id as f32).sin() * 0.5 * z;
+            let dark = Color::new(0.14, 0.30, 0.14, 1.0);
+            let mid = Color::new(0.22, 0.42, 0.20, 1.0);
+            let lit = Color::new(0.32, 0.52, 0.24, 1.0);
+            draw_circle(s.x + sway, s.y - 7.0 * z, 10.0 * z, dark);
+            draw_circle(s.x - 6.0 * z + sway, s.y - 4.0 * z, 7.0 * z, mid);
+            draw_circle(s.x + 6.0 * z + sway, s.y - 4.0 * z, 7.0 * z, mid);
+            draw_circle(s.x - 3.0 * z + sway, s.y - 9.0 * z, 5.0 * z, lit);
+            draw_circle(s.x + 3.5 * z + sway, s.y - 8.0 * z, 4.0 * z, lit);
+            for k in 0..7 {
                 let a = k as f32 * 1.7 + e.id as f32;
-                let p = vec2(s.x + a.cos() * 7.0 * z, s.y - 7.0 * z + a.sin() * 5.0 * z);
-                draw_circle(p.x, p.y, 1.8 * z, Color::new(0.75, 0.15, 0.22, 1.0));
+                let p = vec2(
+                    s.x + sway + a.cos() * 7.0 * z,
+                    s.y - 7.0 * z + a.sin() * 5.0 * z,
+                );
+                draw_circle(p.x, p.y, 1.9 * z, Color::new(0.72, 0.13, 0.20, 1.0));
+                draw_circle(
+                    p.x - 0.5 * z,
+                    p.y - 0.5 * z,
+                    0.7 * z,
+                    Color::new(0.95, 0.45, 0.45, 0.9),
+                );
             }
         }
         Kind::GoldMine => {
@@ -906,7 +1495,7 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                     vec2(s.x + 7.0 * z, s.y - 11.0 * z),
                     vec2(s.x + 13.0 * z, s.y),
                 ],
-                Color::new(0.34, 0.33, 0.32, 1.0),
+                Color::new(0.30, 0.29, 0.28, 1.0),
             );
             fill_poly(
                 &[
@@ -917,13 +1506,45 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                 ],
                 Color::new(0.45, 0.44, 0.42, 1.0),
             );
+            fill_poly(
+                &[
+                    vec2(s.x + 7.0 * z, s.y - 11.0 * z),
+                    vec2(s.x + 13.0 * z, s.y),
+                    vec2(s.x + 5.0 * z, s.y),
+                    vec2(s.x + 2.0 * z, s.y - 8.0 * z),
+                ],
+                Color::new(0.24, 0.23, 0.22, 1.0),
+            );
             for k in 0..5 {
                 let a = k as f32 * 1.4 + e.id as f32 * 0.7;
+                let p = vec2(s.x + a.cos() * 5.0 * z, s.y - 7.0 * z + a.sin() * 3.0 * z);
+                draw_circle(p.x, p.y, 2.0 * z, Color::new(0.95, 0.78, 0.20, 1.0));
                 draw_circle(
-                    s.x + a.cos() * 5.0 * z,
-                    s.y - 7.0 * z + a.sin() * 3.0 * z,
-                    2.0 * z,
-                    Color::new(0.95, 0.78, 0.20, 1.0),
+                    p.x - 0.5 * z,
+                    p.y - 0.5 * z,
+                    0.8 * z,
+                    Color::new(1.0, 0.95, 0.65, 1.0),
+                );
+            }
+            let sp = (g.time * 2.0 + e.id as f32).fract();
+            if sp < 0.35 {
+                let a = 1.0 - sp / 0.35;
+                let p = vec2(s.x + 3.0 * z, s.y - 10.0 * z);
+                draw_line(
+                    p.x - 3.0 * z * a,
+                    p.y,
+                    p.x + 3.0 * z * a,
+                    p.y,
+                    1.0,
+                    Color::new(1.0, 0.95, 0.6, a),
+                );
+                draw_line(
+                    p.x,
+                    p.y - 3.0 * z * a,
+                    p.x,
+                    p.y + 3.0 * z * a,
+                    1.0,
+                    Color::new(1.0, 0.95, 0.6, a),
                 );
             }
         }
@@ -936,7 +1557,7 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                     vec2(s.x + 8.0 * z, s.y - 9.0 * z),
                     vec2(s.x + 12.0 * z, s.y),
                 ],
-                Color::new(0.42, 0.42, 0.40, 1.0),
+                Color::new(0.40, 0.40, 0.39, 1.0),
             );
             fill_poly(
                 &[
@@ -947,6 +1568,23 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                 ],
                 Color::new(0.56, 0.56, 0.54, 1.0),
             );
+            fill_poly(
+                &[
+                    vec2(s.x + 8.0 * z, s.y - 9.0 * z),
+                    vec2(s.x + 12.0 * z, s.y),
+                    vec2(s.x + 4.0 * z, s.y),
+                    vec2(s.x + 3.0 * z, s.y - 6.0 * z),
+                ],
+                Color::new(0.30, 0.30, 0.29, 1.0),
+            );
+            draw_line(
+                s.x - 5.0 * z,
+                s.y - 10.0 * z,
+                s.x + 1.0 * z,
+                s.y - 12.5 * z,
+                1.0 * z,
+                Color::new(0.70, 0.70, 0.68, 0.9),
+            );
         }
         Kind::Fish | Kind::Tuna => {
             let big = e.kind == Kind::Tuna;
@@ -956,6 +1594,15 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                 Color::new(0.62, 0.78, 0.86, 1.0)
             };
             let scale = if big { 1.35 } else { 1.0 };
+            // Ripple on the surface above the shoal.
+            let rp = (g.time * 1.1 + e.id as f32).fract();
+            draw_ellipse_ring(
+                vec2(s.x, s.y - 2.0 * z),
+                (7.0 + rp * 7.0) * z,
+                (2.6 + rp * 2.4) * z,
+                1.0,
+                Color::new(0.85, 0.93, 0.97, 0.20 * (1.0 - rp)),
+            );
             // A little school: three fish swimming around the shoal.
             for k in 0..3 {
                 let ph = g.time * (1.4 + k as f32 * 0.3) + e.id as f32 + k as f32 * 2.1;
@@ -976,6 +1623,20 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
                         vec2(cx - dir * l * 1.8, cy + l * 0.6),
                     ],
                     Color::new(body.r * 0.8, body.g * 0.8, body.b * 0.8, 0.9),
+                );
+                fill_poly(
+                    &[
+                        vec2(cx, cy - l * 0.3),
+                        vec2(cx - dir * l * 0.8, cy - l * 0.9),
+                        vec2(cx - dir * l * 0.2, cy - l * 0.2),
+                    ],
+                    Color::new(body.r * 0.9, body.g * 0.9, body.b * 0.9, 0.85),
+                );
+                draw_circle(
+                    cx + dir * l * 0.55,
+                    cy - l * 0.1,
+                    0.7 * z,
+                    Color::new(0.05, 0.05, 0.08, 0.9),
                 );
             }
         }
@@ -1010,7 +1671,14 @@ fn draw_farm(g: &Game, cam: &IsoCamera, e: &Entity) {
     for k in 0..4 {
         let a = c[k];
         let b = c[(k + 1) % 4];
-        draw_line(a.x, a.y, b.x, b.y, 1.6 * z, Color::new(0.50, 0.36, 0.20, 1.0));
+        draw_line(
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            1.6 * z,
+            Color::new(0.50, 0.36, 0.20, 1.0),
+        );
     }
     // Crop rows with little green shoots.
     let rows = 4;
@@ -1018,10 +1686,31 @@ fn draw_farm(g: &Game, cam: &IsoCamera, e: &Entity) {
         let t = r as f32 / rows as f32;
         let a = c[3].lerp(c[2], t);
         let b = c[0].lerp(c[1], t);
-        draw_line(a.x, a.y, b.x, b.y, 2.5 * z, Color::new(0.28, 0.18, 0.10, 0.9));
+        draw_line(
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            2.5 * z,
+            Color::new(0.28, 0.18, 0.10, 0.9),
+        );
         for k in 1..5 {
             let p = a.lerp(b, k as f32 / 5.0);
-            draw_circle(p.x, p.y - 2.0 * z, 1.4 * z, Color::new(0.45, 0.62, 0.25, 1.0));
+            let sway = (g.time * 1.8 + k as f32 * 1.3 + r as f32).sin() * 0.8 * z;
+            draw_circle(
+                p.x,
+                p.y - 2.0 * z,
+                1.4 * z,
+                Color::new(0.45, 0.62, 0.25, 1.0),
+            );
+            draw_line(
+                p.x,
+                p.y,
+                p.x + sway,
+                p.y - 4.0 * z,
+                1.0 * z,
+                Color::new(0.36, 0.55, 0.20, 0.95),
+            );
         }
     }
     // Owner-coloured corner post.
@@ -1082,10 +1771,18 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let wall_h = wall_h * z;
     let roof_h = roof_h * z;
 
+    // Contact shadow cast by the building.
+    let shadow: Vec<Vec2> = c.iter().map(|p| *p + vec2(4.0 * z, 3.0 * z)).collect();
+    fill_poly(&shadow, Color::new(0.0, 0.0, 0.0, 0.16));
+
     // Ground plinth. Watch towers sit on a slimmer base so they read as
     // tall and narrow rather than wide and bulky.
     fill_poly(&c, Color::new(0.30, 0.26, 0.20, 1.0));
-    let inset = if e.kind == Kind::WatchTower { 0.30 } else { 0.12 };
+    let inset = if e.kind == Kind::WatchTower {
+        0.30
+    } else {
+        0.12
+    };
     let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
     let inset_pts: Vec<Vec2> = c.iter().map(|p| *p + (center - *p) * inset).collect();
     fill_poly(&inset_pts, Color::new(0.42, 0.38, 0.30, 1.0));
@@ -1134,12 +1831,20 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         6.0 * z,
         Color::new(0.22, 0.18, 0.12, 1.0),
     );
+    let flicker = 0.82 + 0.18 * ((g.time * 7.0 + e.id as f32 * 1.7).sin() * 0.5 + 0.5);
     draw_rectangle(
         win.x - 2.0 * z,
         win.y - 3.0 * z,
         4.0 * z,
         4.0 * z,
-        Color::new(0.95, 0.80, 0.45, 0.7),
+        Color::new(0.98, 0.82, 0.45, 0.55 * flicker),
+    );
+    draw_rectangle(
+        win.x - 2.0 * z,
+        win.y - 3.0 * z,
+        4.0 * z,
+        1.6 * z,
+        Color::new(1.0, 0.93, 0.70, 0.80 * flicker),
     );
 
     // Roof: hip roof from the four wall tops to an apex.
@@ -1254,6 +1959,13 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         );
     }
 
+    if matches!(
+        e.kind,
+        Kind::House | Kind::Barracks | Kind::TownCenter | Kind::Temple
+    ) {
+        draw_smoke(apex + vec2(0.0, -6.0 * z), z, g.time, e.id as f32);
+    }
+
     draw_hp_bar(e, center, z, selected, wall_h + roof_h + 14.0 * z);
 }
 
@@ -1264,18 +1976,48 @@ fn draw_dock(g: &Game, cam: &IsoCamera, e: &Entity) {
     let col = player_color(e.owner.unwrap_or(0));
     let selected = g.selected.contains(&e.id);
 
+    // Ripples lapping at the pilings.
+    let rp = (g.time * 0.9 + e.id as f32).fract();
+    draw_ellipse_ring(
+        center + vec2(0.0, 4.0 * z),
+        (22.0 + rp * 10.0) * z,
+        (8.0 + rp * 4.0) * z,
+        1.0,
+        Color::new(0.85, 0.93, 0.97, 0.22 * (1.0 - rp)),
+    );
     // Pilings rising out of the water.
     for k in 0..4 {
         let p = c[k].lerp(center, 0.45);
-        draw_line(p.x, p.y + 4.0 * z, p.x, p.y - 8.0 * z, 2.5 * z, Color::new(0.30, 0.22, 0.13, 1.0));
+        draw_line(
+            p.x,
+            p.y + 4.0 * z,
+            p.x,
+            p.y - 8.0 * z,
+            2.5 * z,
+            Color::new(0.30, 0.22, 0.13, 1.0),
+        );
     }
     // Wooden deck.
     let inset = 0.10;
     let deck: Vec<Vec2> = c.iter().map(|p| *p + (center - *p) * inset).collect();
     fill_poly(&deck, Color::new(0.52, 0.38, 0.22, 1.0));
     fill_poly(
-        &[deck[3], deck[2], deck[2] + vec2(0.0, -4.0 * z), deck[3] + vec2(0.0, -4.0 * z)],
+        &[
+            deck[3],
+            deck[2],
+            deck[2] + vec2(0.0, -4.0 * z),
+            deck[3] + vec2(0.0, -4.0 * z),
+        ],
         Color::new(0.38, 0.27, 0.15, 1.0),
+    );
+    fill_poly(
+        &[
+            deck[0],
+            deck[1],
+            deck[1] + vec2(0.0, -2.0 * z),
+            deck[0] + vec2(0.0, -2.0 * z),
+        ],
+        Color::new(0.64, 0.49, 0.30, 1.0),
     );
     // Planks.
     for k in 1..4 {
@@ -1357,7 +2099,9 @@ fn draw_wall(g: &Game, cam: &IsoCamera, e: &Entity) {
     let h = 20.0 * z;
     let up = vec2(0.0, -h);
 
-    // Ground plinth.
+    // Ground plinth with a contact shadow.
+    let shadow: Vec<Vec2> = c.iter().map(|p| *p + vec2(3.0 * z, 2.5 * z)).collect();
+    fill_poly(&shadow, Color::new(0.0, 0.0, 0.0, 0.16));
     fill_poly(&c, Color::new(0.30, 0.26, 0.20, 1.0));
 
     // Faces and top.
@@ -1435,7 +2179,7 @@ fn draw_wall(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, center, z, selected, 28.0 * z);
 }
 
-fn draw_foundation(_g: &Game, cam: &IsoCamera, e: &Entity) {
+fn draw_foundation(g: &Game, cam: &IsoCamera, e: &Entity) {
     let z = cam.zoom;
     let owner = e.owner.unwrap_or(0);
     let ocol = player_color(owner);
@@ -1445,6 +2189,28 @@ fn draw_foundation(_g: &Game, cam: &IsoCamera, e: &Entity) {
     for p in c {
         draw_line(p.x, p.y, p.x, p.y - 14.0 * z, 2.0 * z, alpha(ocol, 0.85));
     }
+    // Scaffolding poles and cross-braces.
+    let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
+    let pole = Color::new(0.52, 0.40, 0.24, 0.95);
+    for k in 0..4 {
+        let a = c[k];
+        let b = c[(k + 1) % 4];
+        let top_a = a + vec2(0.0, -18.0 * z * prog.max(0.15));
+        let top_b = b + vec2(0.0, -18.0 * z * prog.max(0.15));
+        draw_line(a.x, a.y, top_a.x, top_a.y, 1.2 * z, pole);
+        draw_line(b.x, b.y, top_b.x, top_b.y, 1.2 * z, pole);
+        draw_line(a.x, a.y, b.x, b.y, 1.2 * z, pole);
+        draw_line(top_a.x, top_a.y, top_b.x, top_b.y, 1.2 * z, pole);
+        draw_line(a.x, a.y, top_b.x, top_b.y, 1.0 * z, alpha(pole, 0.7));
+    }
+    // Hammering dust.
+    let ph = (g.time * 1.7 + e.id as f32).fract();
+    draw_circle(
+        center.x + (ph * 12.0).sin() * 6.0 * z,
+        center.y - 6.0 * z,
+        (1.5 + ph * 3.0) * z,
+        Color::new(0.72, 0.64, 0.48, 0.25 * (1.0 - ph)),
+    );
     // Partial walls.
     let up = vec2(0.0, -24.0 * z * prog);
     let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
@@ -1472,27 +2238,64 @@ fn draw_projectiles(g: &Game, cam: &IsoCamera) {
     for p in &g.projectiles {
         let s = cam.world_to_screen(p.pos);
         let z = cam.zoom;
-        let col = player_color(p.owner);
         let end = if let Some(t) = g.entity(p.target) {
             cam.world_to_screen(t.pos)
         } else {
             s + vec2(0.0, -10.0)
         };
         let dir = (end - s).normalize_or_zero();
-        let tail = s - dir * 12.0 * z;
+        let perp = vec2(-dir.y, dir.x);
         if p.fire {
-            draw_line(tail.x, tail.y, s.x, s.y, 3.0 * z, Color::new(0.95, 0.45, 0.12, 0.9));
-            draw_circle(s.x, s.y, 3.5 * z, Color::new(1.0, 0.75, 0.25, 0.95));
-            draw_circle(s.x, s.y, 1.8 * z, Color::new(1.0, 0.95, 0.7, 1.0));
+            // Glowing ember with a short trail.
+            draw_circle(s.x, s.y, 6.0 * z, Color::new(1.0, 0.55, 0.15, 0.18));
+            draw_circle(s.x, s.y, 3.4 * z, Color::new(1.0, 0.72, 0.25, 0.85));
+            draw_circle(s.x, s.y, 1.6 * z, Color::new(1.0, 0.97, 0.78, 1.0));
+            for k in 0..3 {
+                let t = (k as f32 + 1.0) / 4.0;
+                let q = s - dir * t * 15.0 * z;
+                draw_circle(
+                    q.x,
+                    q.y,
+                    (2.8 - t * 2.0) * z,
+                    Color::new(1.0, 0.45, 0.12, 0.5 * (1.0 - t)),
+                );
+            }
         } else {
-            draw_line(tail.x, tail.y, s.x, s.y, 2.0 * z, shade(col, 1.2));
+            let tail = s - dir * 14.0 * z;
+            // Shaft.
             draw_line(
+                tail.x,
+                tail.y,
                 s.x,
                 s.y,
-                s.x + dir.x * 4.0 * z,
-                s.y + dir.y * 4.0 * z,
-                3.0 * z,
-                gold(),
+                1.8 * z,
+                Color::new(0.62, 0.46, 0.26, 1.0),
+            );
+            // Arrowhead.
+            draw_triangle(
+                s + dir * 4.0 * z,
+                s + perp * 2.2 * z,
+                s - perp * 2.2 * z,
+                Color::new(0.86, 0.88, 0.91, 1.0),
+            );
+            // Fletching in the owner's colour.
+            let f = tail + dir * 2.0 * z;
+            let fc = player_color(p.owner);
+            draw_line(
+                f.x,
+                f.y,
+                f.x - dir.x * 3.0 * z + perp.x * 2.4 * z,
+                f.y - dir.y * 3.0 * z + perp.y * 2.4 * z,
+                1.2 * z,
+                fc,
+            );
+            draw_line(
+                f.x,
+                f.y,
+                f.x - dir.x * 3.0 * z - perp.x * 2.4 * z,
+                f.y - dir.y * 3.0 * z - perp.y * 2.4 * z,
+                1.2 * z,
+                fc,
             );
         }
     }
@@ -1504,16 +2307,37 @@ fn draw_fog(g: &Game, cam: &IsoCamera) {
     let hh = TILE_H * 0.5 * cam.zoom;
     for y in y0..=y1 {
         for x in x0..=x1 {
-            let explored = g.tile_explored(x, y);
-            let visible = g.tile_visible(x, y);
-            if visible {
+            if g.tile_visible(x, y) {
                 continue;
+            }
+            let explored = g.tile_explored(x, y);
+            // Count visible / explored neighbours to feather the boundary.
+            let mut vis = 0;
+            let mut exp = 0;
+            for (dx, dy) in [
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ] {
+                if g.tile_visible(x + dx, y + dy) {
+                    vis += 1;
+                }
+                if g.tile_explored(x + dx, y + dy) {
+                    exp += 1;
+                }
             }
             let c = cam.world_to_screen(vec2(x as f32 + 0.5, y as f32 + 0.5));
             if explored {
-                draw_diamond(c, hw + 0.5, hh + 0.5, Color::new(0.02, 0.03, 0.05, 0.48));
+                let a = (0.50 - 0.045 * vis as f32).clamp(0.20, 0.50);
+                draw_diamond(c, hw + 0.6, hh + 0.6, Color::new(0.02, 0.03, 0.06, a));
             } else {
-                draw_diamond(c, hw + 0.5, hh + 0.5, Color::new(0.01, 0.01, 0.02, 1.0));
+                let a = (1.0 - 0.05 * exp as f32).clamp(0.72, 1.0);
+                draw_diamond(c, hw + 0.6, hh + 0.6, Color::new(0.01, 0.01, 0.03, a));
             }
         }
     }
@@ -1532,11 +2356,22 @@ fn draw_placement(g: &Game, cam: &IsoCamera) {
         cam.world_to_screen(vec2(max.x, max.y)),
         cam.world_to_screen(vec2(min.x, max.y)),
     ];
+    let pulse = 0.78 + 0.22 * (g.time * 4.0).sin();
     let col = if ok {
-        Color::new(0.35, 0.9, 0.4, 0.35)
+        Color::new(0.35, 0.9, 0.4, 0.30 * pulse)
     } else {
-        Color::new(0.95, 0.3, 0.25, 0.4)
+        Color::new(0.95, 0.3, 0.25, 0.35 * pulse)
     };
+    let z0 = cam.zoom;
+    let hw = TILE_W * 0.5 * z0;
+    let hh = TILE_H * 0.5 * z0;
+    for ty in 0..h as i32 {
+        for tx in 0..w as i32 {
+            let tc =
+                cam.world_to_screen(vec2((tile.0 + tx) as f32 + 0.5, (tile.1 + ty) as f32 + 0.5));
+            draw_diamond(tc, hw, hh, alpha(col, 0.10));
+        }
+    }
     fill_poly(&c, col);
     let center = (c[0] + c[1] + c[2] + c[3]) / 4.0;
     let z = cam.zoom;
@@ -1570,20 +2405,36 @@ pub fn draw_wall_preview(g: &Game, cam: &IsoCamera, start: Vec2, cur: Vec2) {
 }
 
 fn draw_selection_markers(g: &Game, cam: &IsoCamera) {
-    // Destination flags for selected units.
+    let z = cam.zoom;
     for id in &g.selected {
-        if let Some(e) = g.entity(*id) {
-            if matches!(e.task.kind, TaskKind::Move | TaskKind::AttackMove) {
-                let s = cam.world_to_screen(e.task.dest);
-                let z = cam.zoom;
-                draw_line(s.x, s.y, s.x, s.y - 14.0 * z, 2.0 * z, alpha(gold(), 0.8));
-                draw_triangle(
+        let Some(e) = g.entity(*id) else { continue };
+        if matches!(e.task.kind, TaskKind::Move | TaskKind::AttackMove) {
+            let s = cam.world_to_screen(e.task.dest);
+            let wave = (g.time * 6.0 + e.id as f32).sin() * 0.35;
+            draw_line(s.x, s.y, s.x, s.y - 14.0 * z, 2.0 * z, alpha(gold(), 0.8));
+            fill_poly(
+                &[
                     vec2(s.x, s.y - 14.0 * z),
-                    vec2(s.x + 9.0 * z, s.y - 11.0 * z),
+                    vec2(s.x + (9.0 + wave * 4.0) * z, s.y - 11.0 * z),
                     vec2(s.x, s.y - 8.0 * z),
-                    alpha(gold(), 0.8),
-                );
-            }
+                ],
+                alpha(gold(), 0.8),
+            );
+        }
+        if e.kind.is_building() && e.rally != e.pos {
+            let s = cam.world_to_screen(e.rally);
+            let wave = (g.time * 6.0 + e.id as f32).sin() * 0.35;
+            let col = player_color(e.owner.unwrap_or(0));
+            draw_ellipse_ring(s, 6.0 * z, 3.0 * z, 1.0, alpha(gold(), 0.45));
+            draw_line(s.x, s.y, s.x, s.y - 16.0 * z, 2.0 * z, alpha(col, 0.9));
+            fill_poly(
+                &[
+                    vec2(s.x, s.y - 16.0 * z),
+                    vec2(s.x + (10.0 + wave * 4.0) * z, s.y - 13.0 * z),
+                    vec2(s.x, s.y - 10.0 * z),
+                ],
+                alpha(col, 0.9),
+            );
         }
     }
 }

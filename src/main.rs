@@ -48,6 +48,12 @@ fn window_conf() -> Conf {
 }
 
 fn random_seed() -> u64 {
+    // AOE_SEED pins the world seed so renders and tests are reproducible.
+    if let Ok(v) = std::env::var("AOE_SEED") {
+        if let Ok(seed) = v.parse::<u64>() {
+            return seed;
+        }
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -360,9 +366,8 @@ async fn main() {
                                         sfx.play(SfxEvent::Click);
                                         loaded.notify("Game loaded");
                                         cam = Camera::new();
-                                        cam.center = loaded
-                                            .selection_center()
-                                            .unwrap_or(loaded.bases[0]);
+                                        cam.center =
+                                            loaded.selection_center().unwrap_or(loaded.bases[0]);
                                         cam.clamp();
                                         game = loaded;
                                         drag_start = None;
@@ -483,8 +488,7 @@ fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
     if sx != 0.0 || sy != 0.0 {
         let world_dir = Camera::un_iso(vec2(sx, sy));
         // Hold Shift to sweep across the map quickly.
-        let shift =
-            is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         let speed = if shift { 1050.0 } else { 420.0 };
         cam.center += world_dir * speed * dt / cam.zoom;
     }
@@ -807,6 +811,21 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
                     game.train(b, Kind::HorseArcher);
                 }
             }
+            if is_key_pressed(KeyCode::Y) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::Chariot);
+                }
+            }
+            if is_key_pressed(KeyCode::U) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::BatteringRam);
+                }
+            }
+            if is_key_pressed(KeyCode::I) {
+                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+                    game.train(b, Kind::Catapult);
+                }
+            }
         }
         Kind::Dock => {
             if is_key_pressed(KeyCode::Q) {
@@ -891,10 +910,7 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                         .map(|e| {
                             e.owner == Some(0)
                                 && e.is_complete_building()
-                                && matches!(
-                                    e.kind,
-                                    Kind::TownCenter | Kind::Barracks | Kind::Dock
-                                )
+                                && matches!(e.kind, Kind::TownCenter | Kind::Barracks | Kind::Dock)
                         })
                         .unwrap_or(false)
                 })
