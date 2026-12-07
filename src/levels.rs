@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{Age, Kind, Res};
+use crate::game::MapKind;
 
 pub const PROGRESS_FILE: &str = "campaign.json";
 
@@ -22,6 +23,8 @@ pub struct Level {
     pub name: &'static str,
     pub desc: &'static str,
     pub seed: u64,
+    /// Terrain shape for this level, so missions do not all share one map.
+    pub map: MapKind,
     pub player_age: Age,
     pub enemy_age: Age,
     pub player_res: [u32; 4],
@@ -58,6 +61,7 @@ pub const LEVELS: [Level; 6] = [
         name: "First Steps",
         desc: "A quiet frontier. Gather, build and destroy the red Town Center.",
         seed: 101,
+        map: MapKind::Lakes,
         player_age: Age::Dark,
         enemy_age: Age::Dark,
         player_res: [200, 200, 100, 100],
@@ -75,6 +79,7 @@ pub const LEVELS: [Level; 6] = [
         name: "The Long Winter",
         desc: "Raiders are at the gates. Survive for five minutes.",
         seed: 202,
+        map: MapKind::GreatLake,
         player_age: Age::Dark,
         enemy_age: Age::Feudal,
         player_res: [300, 300, 150, 100],
@@ -92,6 +97,7 @@ pub const LEVELS: [Level; 6] = [
         name: "Gold Rush",
         desc: "The mines are rich. Stockpile 500 gold before the enemy does.",
         seed: 303,
+        map: MapKind::Archipelago,
         player_age: Age::Feudal,
         enemy_age: Age::Dark,
         player_res: [200, 200, 100, 100],
@@ -109,6 +115,7 @@ pub const LEVELS: [Level; 6] = [
         name: "River Crossing",
         desc: "A fortified foe holds the far bank. Break their Town Center.",
         seed: 404,
+        map: MapKind::River,
         player_age: Age::Feudal,
         enemy_age: Age::Castle,
         player_res: [400, 400, 200, 100],
@@ -126,6 +133,7 @@ pub const LEVELS: [Level; 6] = [
         name: "Imperial Ambition",
         desc: "Two empires, one crown. Crush the red capital.",
         seed: 505,
+        map: MapKind::GreatLake,
         player_age: Age::Castle,
         enemy_age: Age::Castle,
         player_res: [800, 800, 400, 300],
@@ -143,6 +151,7 @@ pub const LEVELS: [Level; 6] = [
         name: "Last Stand",
         desc: "Surrounded in the Imperial Age. Hold your two Town Centers for seven minutes.",
         seed: 606,
+        map: MapKind::Archipelago,
         player_age: Age::Imperial,
         enemy_age: Age::Imperial,
         player_res: [1200, 1200, 800, 500],
@@ -222,5 +231,20 @@ mod tests {
         assert!(q.is_completed(0));
         assert!(!q.is_completed(1));
         assert!(q.is_completed(2));
+    }
+
+    #[test]
+    fn campaign_levels_cover_every_map_kind() {
+        let mut seen: Vec<MapKind> = Vec::new();
+        for level in &LEVELS {
+            if !seen.contains(&level.map) {
+                seen.push(level.map);
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            MapKind::ALL.len(),
+            "campaign should use every map kind, got {seen:?}"
+        );
     }
 }

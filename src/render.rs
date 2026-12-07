@@ -133,6 +133,10 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
         draw_boat(g, cam, e);
         return;
     }
+    if e.kind == Kind::Chariot {
+        draw_chariot(g, cam, e);
+        return;
+    }
     if e.kind.is_cavalry() {
         draw_cavalry(g, cam, e);
         return;
@@ -342,6 +346,67 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
                 Color::new(0.85, 0.85, 0.8, 0.8),
             );
         }
+        Kind::Preacher => {
+            // Long robe over the legs.
+            fill_poly(
+                &[
+                    vec2(base.x - 6.5 * z, base.y - 1.0 * z),
+                    vec2(base.x + 6.5 * z, base.y - 1.0 * z),
+                    vec2(base.x + 4.5 * z, base.y - 18.0 * z),
+                    vec2(base.x - 4.5 * z, base.y - 18.0 * z),
+                ],
+                shade(col, 0.92),
+            );
+            draw_line(
+                base.x,
+                base.y - 3.0 * z,
+                base.x,
+                base.y - 17.0 * z,
+                1.0 * z,
+                Color::new(0.95, 0.87, 0.55, 0.9),
+            );
+            // Hood.
+            draw_circle(
+                head.x,
+                head.y - 1.0 * z,
+                4.8 * z,
+                shade(col, 1.18),
+            );
+            // Staff with a softly pulsing orb.
+            let sx = base.x + 8.0 * z;
+            draw_line(
+                sx,
+                base.y + 1.0 * z,
+                sx,
+                base.y - 24.0 * z,
+                1.6 * z,
+                Color::new(0.50, 0.35, 0.20, 1.0),
+            );
+            let glow = 0.5 + 0.5 * (e.anim * 3.0).sin();
+            draw_circle(
+                sx,
+                base.y - 25.0 * z,
+                (3.2 + glow) * z,
+                Color::new(1.0, 0.92, 0.55, 0.45 + 0.25 * glow),
+            );
+            draw_circle(
+                sx,
+                base.y - 25.0 * z,
+                1.9 * z,
+                Color::new(1.0, 0.97, 0.78, 1.0),
+            );
+            // Expanding heal ring while tending a wounded ally.
+            if e.task.kind == TaskKind::Heal {
+                let t = (e.anim * 1.6).fract();
+                draw_circle_lines(
+                    base.x,
+                    base.y - 10.0 * z,
+                    (7.0 + t * 11.0) * z,
+                    1.5,
+                    Color::new(1.0, 0.95, 0.60, 1.0 - t),
+                );
+            }
+        }
         _ => {}
     }
 
@@ -357,39 +422,8 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     draw_hp_bar(e, s, z, selected, 31.0 * z);
 }
 
-fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
-    let s = cam.world_to_screen(e.pos);
-    let z = cam.zoom;
-    let owner = e.owner.unwrap_or(0);
-    let col = player_color(owner);
-    let selected = g.selected.contains(&e.id);
-    let walking = e.path_i < e.path.len();
-    let stride = if walking {
-        (e.anim * 11.0).sin() * 3.0 * z
-    } else {
-        0.0
-    };
-    let bob = if walking {
-        (e.anim * 11.0).sin().abs() * 1.5 * z
-    } else {
-        0.0
-    };
-    let base = vec2(s.x, s.y - bob);
-    let horse = Color::new(0.42, 0.30, 0.20, 1.0);
-    let horse_dark = shade(horse, 0.7);
-    let skin = Color::new(0.85, 0.68, 0.52, 1.0);
-
-    // Shadow and selection.
-    draw_ellipse_fill(
-        vec2(s.x, s.y),
-        16.0 * z,
-        6.0 * z,
-        Color::new(0.0, 0.0, 0.0, 0.25),
-    );
-    if selected {
-        draw_ellipse_ring(vec2(s.x, s.y), 20.0 * z, 9.0 * z, 2.0, gold());
-    }
-
+/// The horse under (or in front of) a mounted unit.
+fn draw_horse(base: Vec2, z: f32, stride: f32, horse: Color, horse_dark: Color, saddle: Color) {
     // Four legs, alternating stride.
     for (dx, phase) in [(-8.0, 1.0), (-4.0, -1.0), (5.0, -1.0), (8.0, 1.0)] {
         draw_line(
@@ -427,7 +461,44 @@ fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
         horse_dark,
     );
     // Saddle blanket in the owner's colour.
-    draw_rectangle(base.x - 4.0 * z, base.y - 17.0 * z, 8.0 * z, 3.0 * z, col);
+    draw_rectangle(base.x - 4.0 * z, base.y - 17.0 * z, 8.0 * z, 3.0 * z, saddle);
+}
+
+fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let s = cam.world_to_screen(e.pos);
+    let z = cam.zoom;
+    let owner = e.owner.unwrap_or(0);
+    let col = player_color(owner);
+    let selected = g.selected.contains(&e.id);
+    let walking = e.path_i < e.path.len();
+    let stride = if walking {
+        (e.anim * 11.0).sin() * 3.0 * z
+    } else {
+        0.0
+    };
+    let bob = if walking {
+        (e.anim * 11.0).sin().abs() * 1.5 * z
+    } else {
+        0.0
+    };
+    let base = vec2(s.x, s.y - bob);
+    let horse = Color::new(0.42, 0.30, 0.20, 1.0);
+    let horse_dark = shade(horse, 0.7);
+    let skin = Color::new(0.85, 0.68, 0.52, 1.0);
+
+    // Shadow and selection.
+    draw_ellipse_fill(
+        vec2(s.x, s.y),
+        16.0 * z,
+        6.0 * z,
+        Color::new(0.0, 0.0, 0.0, 0.25),
+    );
+    if selected {
+        draw_ellipse_ring(vec2(s.x, s.y), 20.0 * z, 9.0 * z, 2.0, gold());
+    }
+
+    // Four legs, alternating stride.
+    draw_horse(base, z, stride, horse, horse_dark, col);
 
     // Rider.
     let torso_top = base.y - 30.0 * z;
@@ -479,6 +550,100 @@ fn draw_cavalry(g: &Game, cam: &IsoCamera, e: &Entity) {
     }
 
     draw_hp_bar(e, s, z, selected, 34.0 * z);
+}
+
+/// A horse pulling a covered cart: the "horse carriage".
+fn draw_chariot(g: &Game, cam: &IsoCamera, e: &Entity) {
+    let s = cam.world_to_screen(e.pos);
+    let z = cam.zoom;
+    let owner = e.owner.unwrap_or(0);
+    let col = player_color(owner);
+    let selected = g.selected.contains(&e.id);
+    let walking = e.path_i < e.path.len();
+    let stride = if walking {
+        (e.anim * 11.0).sin() * 3.0 * z
+    } else {
+        0.0
+    };
+    let bob = if walking {
+        (e.anim * 11.0).sin().abs() * 1.5 * z
+    } else {
+        0.0
+    };
+    let base = vec2(s.x, s.y - bob);
+    let horse = Color::new(0.42, 0.30, 0.20, 1.0);
+    let horse_dark = shade(horse, 0.7);
+    let skin = Color::new(0.85, 0.68, 0.52, 1.0);
+    let wood = Color::new(0.47, 0.31, 0.17, 1.0);
+
+    // Shadow and selection ring.
+    draw_ellipse_fill(
+        vec2(s.x, s.y),
+        19.0 * z,
+        6.5 * z,
+        Color::new(0.0, 0.0, 0.0, 0.25),
+    );
+    if selected {
+        draw_ellipse_ring(vec2(s.x, s.y), 23.0 * z, 10.0 * z, 2.0, gold());
+    }
+
+    // Cart body behind the horse.
+    let cx = base.x - 9.0 * z;
+    let cart_top = base.y - 20.0 * z;
+    draw_rectangle(cx - 12.0 * z, cart_top, 24.0 * z, 13.0 * z, wood);
+    draw_rectangle(cx - 12.0 * z, cart_top, 24.0 * z, 3.0 * z, shade(wood, 1.35));
+    // Canopy in the owner's colour.
+    draw_triangle(
+        vec2(cx - 12.0 * z, cart_top),
+        vec2(cx + 12.0 * z, cart_top),
+        vec2(cx, cart_top - 11.0 * z),
+        shade(col, 0.95),
+    );
+
+    // Wheels with turning spokes.
+    for wx in [-16.0f32, -2.0] {
+        let wc = vec2(cx + wx * z, base.y - 3.0 * z);
+        draw_circle(wc.x, wc.y, 5.5 * z, Color::new(0.28, 0.19, 0.11, 1.0));
+        draw_circle(wc.x, wc.y, 3.6 * z, Color::new(0.56, 0.41, 0.24, 1.0));
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4 + e.anim * 1.2;
+            draw_line(
+                wc.x - a.cos() * 4.6 * z,
+                wc.y - a.sin() * 4.6 * z,
+                wc.x + a.cos() * 4.6 * z,
+                wc.y + a.sin() * 4.6 * z,
+                1.0,
+                Color::new(0.28, 0.19, 0.11, 1.0),
+            );
+        }
+    }
+
+    // The horse pulls from the front.
+    draw_horse(base, z, stride, horse, horse_dark, col);
+
+    // Driver standing in the cart.
+    let torso_top = cart_top - 15.0 * z;
+    draw_rectangle(cx - 4.0 * z, torso_top, 8.0 * z, 10.0 * z, col);
+    let head = vec2(cx, torso_top - 4.0 * z);
+    draw_circle(head.x, head.y, 3.6 * z, skin);
+    draw_rectangle(
+        head.x - 4.2 * z,
+        head.y - 4.2 * z,
+        8.4 * z,
+        2.4 * z,
+        shade(col, 1.25),
+    );
+    // Reins to the horse.
+    draw_line(
+        cx + 4.0 * z,
+        torso_top + 4.0 * z,
+        base.x + 13.0 * z,
+        base.y - 21.0 * z,
+        1.0,
+        Color::new(0.25, 0.18, 0.10, 0.9),
+    );
+
+    draw_hp_bar(e, s, z, selected, 40.0 * z);
 }
 
 fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
@@ -910,6 +1075,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => (20.0, 16.0),
         Kind::Barracks => (28.0, 20.0),
         Kind::TownCenter => (42.0, 26.0),
+        Kind::Temple => (36.0, 24.0),
         Kind::WatchTower => (82.0, 16.0),
         _ => (20.0, 14.0),
     };
@@ -938,6 +1104,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => Color::new(0.62, 0.52, 0.38, 1.0),
         Kind::Barracks => Color::new(0.48, 0.42, 0.34, 1.0),
         Kind::TownCenter => Color::new(0.62, 0.60, 0.54, 1.0),
+        Kind::Temple => Color::new(0.68, 0.64, 0.56, 1.0),
         Kind::WatchTower => Color::new(0.58, 0.56, 0.50, 1.0),
         _ => Color::new(0.55, 0.5, 0.42, 1.0),
     };
@@ -982,6 +1149,7 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         Kind::House => Color::new(0.52, 0.30, 0.20, 1.0),
         Kind::Barracks => Color::new(0.42, 0.24, 0.18, 1.0),
         Kind::TownCenter => Color::new(0.36, 0.34, 0.42, 1.0),
+        Kind::Temple => Color::new(0.52, 0.42, 0.22, 1.0),
         Kind::WatchTower => Color::new(0.30, 0.30, 0.36, 1.0),
         _ => Color::new(0.5, 0.3, 0.2, 1.0),
     };
@@ -1043,6 +1211,46 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
                 tower_base + vec2(0.0, -30.0 * z),
             ],
             shade(roof_col, 1.15),
+        );
+    }
+
+    // Temple: a golden dome, a finial and columns along the front.
+    if e.kind == Kind::Temple {
+        for k in 0..3 {
+            let p = left.lerp(front, 0.22 + k as f32 * 0.28);
+            draw_rectangle(
+                p.x - 1.6 * z,
+                p.y - wall_h * 0.85,
+                3.2 * z,
+                wall_h * 0.85,
+                Color::new(0.84, 0.80, 0.70, 1.0),
+            );
+        }
+        let dome = center + up + vec2(0.0, -roof_h * 0.55);
+        draw_circle(dome.x, dome.y, 9.0 * z, Color::new(0.85, 0.70, 0.25, 1.0));
+        draw_circle_lines(
+            dome.x,
+            dome.y,
+            9.0 * z,
+            1.5,
+            Color::new(0.55, 0.42, 0.14, 1.0),
+        );
+        // Finial.
+        draw_line(
+            dome.x,
+            dome.y - 9.0 * z,
+            dome.x,
+            dome.y - 16.0 * z,
+            1.5,
+            Color::new(0.92, 0.82, 0.42, 1.0),
+        );
+        draw_line(
+            dome.x - 3.0 * z,
+            dome.y - 13.0 * z,
+            dome.x + 3.0 * z,
+            dome.y - 13.0 * z,
+            1.5,
+            Color::new(0.92, 0.82, 0.42, 1.0),
         );
     }
 

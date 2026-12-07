@@ -94,10 +94,13 @@ pub enum Kind {
     Spearman,
     Knight,
     HorseArcher,
+    Chariot,
+    Preacher,
     TownCenter,
     House,
     Farm,
     Barracks,
+    Temple,
     WatchTower,
     Dock,
     Wall,
@@ -122,6 +125,8 @@ impl Kind {
                 | Kind::Spearman
                 | Kind::Knight
                 | Kind::HorseArcher
+                | Kind::Chariot
+                | Kind::Preacher
                 | Kind::FishingBoat
                 | Kind::WarShip
         )
@@ -134,6 +139,7 @@ impl Kind {
                 | Kind::House
                 | Kind::Farm
                 | Kind::Barracks
+                | Kind::Temple
                 | Kind::WatchTower
                 | Kind::Dock
                 | Kind::Wall
@@ -156,13 +162,14 @@ impl Kind {
                 | Kind::Spearman
                 | Kind::Knight
                 | Kind::HorseArcher
+                | Kind::Chariot
                 | Kind::WarShip
         )
     }
 
     /// Mounted units, which spearmen counter.
     pub fn is_cavalry(self) -> bool {
-        matches!(self, Kind::Knight | Kind::HorseArcher)
+        matches!(self, Kind::Knight | Kind::HorseArcher | Kind::Chariot)
     }
 
     /// Units that only travel on water.
@@ -337,6 +344,34 @@ pub fn stats(kind: Kind) -> Stats {
             aggro: 6.0,
             ..Default::default()
         },
+        Kind::Chariot => Stats {
+            name: "Horse Carriage",
+            hp: 150.0,
+            speed: 4.4,
+            attack: 10.0,
+            range: 0.75,
+            armor: 1.5,
+            interval: 1.5,
+            pop: 2,
+            cost: [50, 0, 60, 0],
+            train_time: 18.0,
+            military: true,
+            aggro: 6.0,
+            ..Default::default()
+        },
+        Kind::Preacher => Stats {
+            name: "Preacher",
+            hp: 40.0,
+            speed: 3.0,
+            // Attack is the amount healed per interval.
+            attack: 10.0,
+            range: 2.0,
+            interval: 1.0,
+            cost: [80, 0, 40, 0],
+            train_time: 15.0,
+            aggro: 0.0,
+            ..Default::default()
+        },
         Kind::TownCenter => Stats {
             name: "Town Center",
             hp: 2400.0,
@@ -372,6 +407,15 @@ pub fn stats(kind: Kind) -> Stats {
         Kind::Barracks => Stats {
             name: "Barracks",
             hp: 1200.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 175, 0, 0],
+            build_time: 25.0,
+            ..Default::default()
+        },
+        Kind::Temple => Stats {
+            name: "Temple",
+            hp: 1400.0,
             radius: 1.5,
             foot: (3, 3),
             cost: [0, 175, 0, 0],
@@ -512,6 +556,7 @@ pub enum TaskKind {
     Build,
     Attack,
     AttackMove,
+    Heal,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -575,6 +620,14 @@ impl Task {
             kind: TaskKind::AttackMove,
             target: None,
             dest,
+        }
+    }
+
+    pub fn healing(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Heal,
+            target: Some(target),
+            dest: Vec2::ZERO,
         }
     }
 }

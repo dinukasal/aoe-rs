@@ -661,6 +661,18 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
 
     let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
         Some((tid, t)) if t.owner == Some(1) => Command::Attack(tid),
+        Some((tid, t))
+            if t.owner == Some(0)
+                && t.kind.is_unit()
+                && !t.dead
+                && selected.iter().any(|id| {
+                    game.entity(*id)
+                        .map(|e| e.kind == Kind::Preacher)
+                        .unwrap_or(false)
+                }) =>
+        {
+            Command::Heal(tid)
+        }
         Some((tid, t)) if t.kind.is_resource() => Command::Gather(tid),
         Some((tid, t)) if t.kind == Kind::Farm && t.owner == Some(0) => Command::Gather(tid),
         Some((tid, t)) if t.owner == Some(0) && t.is_foundation() => Command::Build(tid),

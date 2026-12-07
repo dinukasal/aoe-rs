@@ -514,6 +514,7 @@ fn draw_bottom_panel(
                         (Kind::Dock, "T"),
                         (Kind::Wall, "G"),
                         (Kind::Gate, "B"),
+                        (Kind::Temple, "V"),
                     ] {
                         build_btn(
                             actions,
@@ -593,6 +594,7 @@ fn draw_bottom_panel(
                         (Kind::Spearman, "E"),
                         (Kind::Knight, "R"),
                         (Kind::HorseArcher, "T"),
+                        (Kind::Chariot, "Y"),
                     ] {
                         train_btn(
                             actions,
@@ -621,6 +623,19 @@ fn draw_bottom_panel(
                         );
                         bx += bw + gap;
                     }
+                }
+                Kind::Temple => {
+                    train_btn(
+                        actions,
+                        g,
+                        p,
+                        Kind::Preacher,
+                        "Q",
+                        Rect::new(bx, by, bw, bh),
+                        mouse,
+                        clicked,
+                    );
+                    bx += bw + gap;
                 }
                 _ => {}
             }

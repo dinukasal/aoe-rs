@@ -22,9 +22,10 @@ pub enum SfxEvent {
     Deposit,
     Alert,
     Attack,
+    Heal,
 }
 
-pub const SFX_COUNT: usize = 16;
+pub const SFX_COUNT: usize = 17;
 
 impl SfxEvent {
     pub const ALL: [SfxEvent; SFX_COUNT] = [
@@ -44,6 +45,7 @@ impl SfxEvent {
         SfxEvent::Deposit,
         SfxEvent::Alert,
         SfxEvent::Attack,
+        SfxEvent::Heal,
     ];
 
     pub fn idx(self) -> usize {
@@ -82,6 +84,7 @@ impl SfxEvent {
             SfxEvent::Deposit => 0.4,
             SfxEvent::Alert => 0.55,
             SfxEvent::Attack => 0.42,
+            SfxEvent::Heal => 0.3,
         }
     }
 }
@@ -342,6 +345,15 @@ fn samples_for(ev: SfxEvent) -> Vec<f32> {
             tone(&mut b, 0.0, 0.28, 220.0, 330.0, 0.18, Wave::Square);
             tone(&mut b, 0.0, 0.28, 440.0, 660.0, 0.07, Wave::Triangle);
             tone(&mut b, 0.0, 0.1, 0.0, 0.0, 0.18, Wave::Noise);
+            finish(b)
+        }
+        SfxEvent::Heal => {
+            let mut b = empty(0.5);
+            // A soft, rising bell chime.
+            for (k, f) in [659.25f32, 987.77, 1318.51].iter().enumerate() {
+                tone(&mut b, k as f32 * 0.05, 0.4, *f, *f * 1.01, 0.14, Wave::Sine);
+            }
+            tone(&mut b, 0.0, 0.25, 329.63, 659.25, 0.10, Wave::Sine);
             finish(b)
         }
     }

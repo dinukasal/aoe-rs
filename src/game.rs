@@ -27,6 +27,7 @@ pub enum Command {
     Attack(u32),
     AttackMove(Vec2),
     Build(u32),
+    Heal(u32),
     Stop,
 }
 
@@ -217,7 +218,7 @@ impl Game {
     /// two bases on the level's fixed map seed.
     pub fn new_level(idx: usize) -> Self {
         let level = LEVELS[idx];
-        let mut g = Self::new(level.seed);
+        let mut g = Self::new_with_map(level.seed, level.map);
         g.level_id = Some(idx);
         g.objective = level.objective;
         g.players[0].resources = level.player_res;
@@ -959,6 +960,7 @@ impl Game {
             TaskKind::Gather => self.update_gather(i, dt),
             TaskKind::Return => self.update_return(i, dt),
             TaskKind::Build => self.update_build(i, dt),
+            TaskKind::Heal => self.update_heal(i, dt),
         }
     }
 
@@ -1143,6 +1145,13 @@ impl Game {
         let pos = self.entities[i].pos;
         let owner = self.entities[i].owner.unwrap_or(0);
         let kind = self.entities[i].kind;
+        if kind == Kind::Preacher {
+            // Preachers look for wounded allies instead of enemies.
+            if let Some(t) = self.nearest_wounded_ally(pos, 6.0, owner) {
+                self.start_heal(i, t);
+            }
+            return;
+        }
         let aggro = stats(kind).aggro;
         if let Some(t) = self.find_enemy_near(pos, aggro, owner) {
             self.start_attack(i, t);
@@ -1214,6 +1223,78 @@ impl Game {
                     } else {
                         SfxEvent::Melee
                     });
+                }
+            }
+        } else {
+            let need_repath =
+                self.path_done(i) || tpos.distance_squared(self.entities[i].last_goal) > 1.0;
+            if need_repath {
+                self.entities[i].last_goal = tpos;
+                self.path_unit_to_entity(i, tid);
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Healing
+    // -----------------------------------------------------------------
+
+    /// Nearest friendly unit below full health, for a Preacher to heal.
+    pub fn nearest_wounded_ally(&self, pos: Vec2, radius: f32, owner: u32) -> Option<u32> {
+        let mut best: Option<(f32, u32)> = None;
+        for e in &self.entities {
+            if e.dead || !e.kind.is_unit() || e.owner != Some(owner) || e.hp >= e.max_hp {
+                continue;
+            }
+            let d = e.dist_to(pos);
+            if d <= radius && best.map_or(true, |(bd, _)| d < bd) {
+                best = Some((d, e.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn start_heal(&mut self, i: usize, tid: u32) {
+        self.entities[i].task = Task::healing(tid);
+        self.entities[i].path.clear();
+        self.entities[i].path_i = 0;
+        self.entities[i].last_goal = self.entity(tid).map(|t| t.pos).unwrap_or(Vec2::ZERO);
+        self.path_unit_to_entity(i, tid);
+    }
+
+    fn update_heal(&mut self, i: usize, dt: f32) {
+        let Some(tid) = self.entities[i].task.target else {
+            self.set_idle(i);
+            return;
+        };
+        let (tpos, tdead, tfull) = match self.entity(tid) {
+            Some(t) => (t.pos, t.dead, t.hp >= t.max_hp),
+            None => {
+                self.set_idle(i);
+                return;
+            }
+        };
+        if tdead || tfull {
+            self.set_idle(i);
+            return;
+        }
+        let dist = self
+            .entity(tid)
+            .map(|t| t.dist_to(self.entities[i].pos))
+            .unwrap_or(f32::MAX);
+        let s = stats(self.entities[i].kind);
+        if dist <= s.range + 0.25 {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            if self.entities[i].cooldown <= 0.0 {
+                self.entities[i].cooldown = s.interval;
+                let amount = self.entities[i].atk;
+                if let Some(t) = self.entity_mut(tid) {
+                    t.hp = (t.hp + amount).min(t.max_hp);
+                }
+                if self.visible_at_pos(tpos) {
+                    self.play_sfx(SfxEvent::Heal);
                 }
             }
         } else {
@@ -1740,7 +1821,9 @@ impl Game {
                     | Kind::Spearman
                     | Kind::Knight
                     | Kind::HorseArcher
+                    | Kind::Chariot
             ),
+            Kind::Temple => kind == Kind::Preacher,
             Kind::Dock => matches!(kind, Kind::FishingBoat | Kind::WarShip),
             _ => false,
         };
@@ -1866,6 +1949,18 @@ impl Game {
                     if self.entities[i].kind == Kind::Villager {
                         self.entities[i].task = Task::building(fid);
                         self.path_unit_to_entity(i, fid);
+                        applied = true;
+                    }
+                }
+                Command::Heal(tid) => {
+                    let can_heal = self.entities[i].kind == Kind::Preacher
+                        && tid != *id
+                        && self
+                            .entity(tid)
+                            .map(|t| t.owner == Some(owner) && t.kind.is_unit() && !t.dead)
+                            .unwrap_or(false);
+                    if can_heal {
+                        self.start_heal(i, tid);
                         applied = true;
                     }
                 }
@@ -3273,6 +3368,7 @@ mod tests {
                 g.map.find_path(&g.blocked, s, e).is_some(),
                 "level {i}: bases unreachable"
             );
+            assert_eq!(g.map_kind, LEVELS[i].map, "level {i}: ignored its map kind");
         }
     }
 
@@ -3402,5 +3498,59 @@ mod tests {
         for id in &g.selected {
             assert_eq!(g.entity(*id).unwrap().kind, Kind::Militia);
         }
+    }
+
+    #[test]
+    fn temple_trains_preachers() {
+        let mut g = Game::new(21);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::Temple, pos).unwrap();
+        let temple = g.spawn_building(Kind::Temple, 0, tile, true);
+        g.rebuild_blocked();
+        assert!(!g.train(temple, Kind::Militia), "temple trained a soldier");
+        assert!(g.train(temple, Kind::Preacher), "temple refused a preacher");
+        step(&mut g, 20.0);
+        assert_eq!(g.count_kind(0, Kind::Preacher), 1);
+    }
+
+    #[test]
+    fn preacher_heals_wounded_ally_and_ignores_enemies() {
+        let mut g = Game::new(22);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let preacher = g.spawn_unit(Kind::Preacher, 0, p);
+        let soldier = g.spawn_unit(Kind::Militia, 0, p + vec2(0.8, 0.0));
+        let enemy = g.spawn_unit(Kind::Militia, 1, p + vec2(12.0, 0.0));
+        g.entity_mut(soldier).unwrap().hp = 20.0;
+        g.rebuild_blocked();
+        g.issue_command(&[preacher], Command::Heal(soldier), 0);
+        let enemy_hp = g.entity(enemy).unwrap().hp;
+        step(&mut g, 2.0);
+        assert!(
+            g.entity(soldier).unwrap().hp > 20.0,
+            "preacher never healed the wounded ally"
+        );
+        assert_eq!(
+            g.entity(enemy).unwrap().hp,
+            enemy_hp,
+            "preacher attacked an enemy"
+        );
+    }
+
+    #[test]
+    fn barracks_trains_horse_carriages() {
+        let mut g = Game::new(23);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let pos = g.entity(tc).unwrap().pos;
+        let tile = g.find_spot_near(Kind::Barracks, pos).unwrap();
+        let barracks = g.spawn_building(Kind::Barracks, 0, tile, true);
+        g.rebuild_blocked();
+        assert!(Kind::Chariot.is_cavalry());
+        assert!(g.train(barracks, Kind::Chariot));
+        step(&mut g, 20.0);
+        assert_eq!(g.units_of(0, Kind::Chariot).len(), 1);
     }
 }
