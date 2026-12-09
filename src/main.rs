@@ -683,7 +683,19 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
             Command::Heal(tid)
         }
         Some((tid, t)) if t.kind.is_resource() => Command::Gather(tid),
-        Some((tid, t)) if t.kind == Kind::Farm && t.owner == Some(0) => Command::Gather(tid),
+        Some((tid, t))
+            if t.owner == Some(0)
+                && t.is_complete_building()
+                && t.hp < t.max_hp
+                && selected.iter().any(|id| {
+                    game.entity(*id)
+                        .map(|e| e.kind == Kind::Villager)
+                        .unwrap_or(false)
+                }) =>
+        {
+            Command::Repair(tid)
+        }
+        Some((tid, t)) if t.owner == Some(0) && t.kind == Kind::Farm => Command::Gather(tid),
         Some((tid, t)) if t.owner == Some(0) && t.is_foundation() => Command::Build(tid),
         _ => Command::Move(game.mouse_world),
     };
@@ -827,6 +839,13 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
                 }
             }
         }
+        Kind::Temple => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(b) = selected_ids_of(game, Kind::Temple).first().copied() {
+                    game.train(b, Kind::Preacher);
+                }
+            }
+        }
         Kind::Dock => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
@@ -910,7 +929,13 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                         .map(|e| {
                             e.owner == Some(0)
                                 && e.is_complete_building()
-                                && matches!(e.kind, Kind::TownCenter | Kind::Barracks | Kind::Dock)
+                                && matches!(
+                                    e.kind,
+                                    Kind::TownCenter
+                                        | Kind::Barracks
+                                        | Kind::Dock
+                                        | Kind::Temple
+                                )
                         })
                         .unwrap_or(false)
                 })

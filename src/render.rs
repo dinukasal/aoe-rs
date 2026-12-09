@@ -124,30 +124,42 @@ fn tile_color(g: &Game, x: i32, y: i32) -> Color {
             Color::new(0.47 * k, 0.39 * k, 0.26 * k, 1.0)
         }
         Terrain::Water => {
-            let mut land = 0;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    if g.map.get(x + dx, y + dy) != Terrain::Water {
-                        land += 1;
+            if is_ford(g, x, y) {
+                // A wooden ford/bridge: warm planks instead of blue water.
+                let k = 0.86 + 0.22 * n;
+                Color::new(0.46 * k, 0.33 * k, 0.18 * k, 1.0)
+            } else {
+                let mut land = 0;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        if g.map.get(x + dx, y + dy) != Terrain::Water {
+                            land += 1;
+                        }
                     }
                 }
+                let shore = (land as f32 / 8.0).min(1.0);
+                let wave = ((x as f32 * 0.55 + t * 0.9).sin() * (y as f32 * 0.4 - t * 0.6).cos())
+                    * 0.5
+                    + 0.5;
+                let deep = Color::new(0.08, 0.24, 0.40, 1.0);
+                let shallow = Color::new(0.19, 0.44, 0.53, 1.0);
+                let c = mix(deep, shallow, shore * 0.8 + wave * 0.10);
+                shade(c, 0.94 + wave * 0.10)
             }
-            let shore = (land as f32 / 8.0).min(1.0);
-            let wave =
-                ((x as f32 * 0.55 + t * 0.9).sin() * (y as f32 * 0.4 - t * 0.6).cos()) * 0.5 + 0.5;
-            let deep = Color::new(0.08, 0.24, 0.40, 1.0);
-            let shallow = Color::new(0.19, 0.44, 0.53, 1.0);
-            let c = mix(deep, shallow, shore * 0.8 + wave * 0.10);
-            shade(c, 0.94 + wave * 0.10)
         }
     };
     // Drifting cloud shadows.
     let cl = fbm(x as f32 * 0.045 + t * 0.012, y as f32 * 0.045 - t * 0.008);
     let shadow = ((cl - 0.52) / 0.48).clamp(0.0, 1.0);
     shade(col, 1.0 - 0.18 * shadow)
+}
+
+/// True when a water tile is a ford (walkable by land units, still water).
+fn is_ford(g: &Game, x: i32, y: i32) -> bool {
+    g.ford.get(g.map.idx(x, y)).copied().unwrap_or(false)
 }
 
 /// Shoreline treatment: wet sand on land, foam on water.
@@ -268,6 +280,24 @@ fn draw_tile_detail(g: &Game, cam: &IsoCamera, x: i32, y: i32, z: f32) {
             }
         }
         Terrain::Water => {
+            if is_ford(g, x, y) {
+                // Planks across the ford.
+                let wood = Color::new(0.60, 0.44, 0.24, 0.95);
+                let dark = Color::new(0.34, 0.24, 0.12, 0.9);
+                for k in -1i32..=1 {
+                    let yy = p.y + k as f32 * 2.6 * z;
+                    draw_line(p.x - 7.0 * z, yy, p.x + 7.0 * z, yy, 1.8 * z, wood);
+                    draw_line(
+                        p.x - 7.0 * z,
+                        yy + 1.0 * z,
+                        p.x + 7.0 * z,
+                        yy + 1.0 * z,
+                        0.8 * z,
+                        dark,
+                    );
+                }
+                return;
+            }
             if h % 4 == 0 {
                 let shimmer = (g.time * 1.5 + h as f32 * 0.01).sin() * 0.5 + 0.5;
                 draw_line(
@@ -696,6 +726,58 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
             }
         }
         _ => {}
+    }
+
+    // Fish net: a villager netting a shoal from the shore.
+    if e.kind == Kind::Villager && e.task.kind == TaskKind::Gather {
+        if let Some(t) = e.task.target.and_then(|id| g.entity(id)) {
+            if t.kind.is_fish() {
+                let hand = vec2(base.x + 6.0 * z, base.y - 16.0 * z);
+                let dir = (cam.world_to_screen(t.pos) - hand).normalize_or_zero();
+                let side = vec2(-dir.y, dir.x);
+                let cx = hand.x + dir.x * 15.0 * z;
+                let cy = hand.y + dir.y * 15.0 * z;
+                // Line from the hand out to the net.
+                draw_line(
+                    hand.x,
+                    hand.y,
+                    cx,
+                    cy,
+                    1.0 * z,
+                    Color::new(0.85, 0.85, 0.8, 0.8),
+                );
+                // Mesh: a fan of strands closing on the water.
+                for k in 0..4 {
+                    let f = k as f32 / 3.0 - 0.5;
+                    draw_line(
+                        cx + side.x * f * 9.0 * z - dir.x * 3.0 * z,
+                        cy + side.y * f * 9.0 * z - dir.y * 3.0 * z,
+                        cx + side.x * f * 5.0 * z + dir.x * 4.0 * z,
+                        cy + side.y * f * 5.0 * z + dir.y * 4.0 * z,
+                        1.0 * z,
+                        Color::new(0.80, 0.82, 0.78, 0.85),
+                    );
+                }
+                // Rim of the net.
+                draw_line(
+                    cx - side.x * 9.0 * z,
+                    cy - side.y * 9.0 * z,
+                    cx + side.x * 9.0 * z,
+                    cy + side.y * 9.0 * z,
+                    1.2 * z,
+                    Color::new(0.70, 0.72, 0.68, 0.9),
+                );
+                // Ripples where the net meets the water.
+                let t01 = (e.anim * 1.4).fract();
+                draw_circle_lines(
+                    cx + dir.x * 2.0 * z,
+                    cy + dir.y * 2.0 * z,
+                    (3.0 + t01 * 5.0) * z,
+                    1.0,
+                    Color::new(0.85, 0.95, 1.0, 0.7 * (1.0 - t01)),
+                );
+            }
+        }
     }
 
     // Carrying indicator.

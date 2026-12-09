@@ -15,6 +15,8 @@ pub const CARRY_CAP: u32 = 10;
 pub const MAX_POP: u32 = 100;
 const GATHER_TIME: f32 = 0.8;
 const AGE_TIME: f32 = 25.0;
+/// A full repair costs this fraction of the building's original wood cost.
+const REPAIR_COST_FRAC: f32 = 0.5;
 
 // ---------------------------------------------------------------------------
 // Commands & small types
@@ -27,6 +29,7 @@ pub enum Command {
     Attack(u32),
     AttackMove(Vec2),
     Build(u32),
+    Repair(u32),
     Heal(u32),
     Stop,
 }
@@ -91,7 +94,9 @@ impl MapKind {
             MapKind::Lakes => "Rolling grassland with small ponds full of fish.",
             MapKind::GreatLake => "A vast central sea: rich tuna waters, open shores.",
             MapKind::Archipelago => "Scattered islands and deep channels teeming with fish.",
-            MapKind::River => "A wide river cuts the land in two, its waters thick with shoals.",
+            MapKind::River => {
+                "A wide river cuts the land in two; a ford links the banks and the waters teem with shoals."
+            }
         }
     }
 }
@@ -117,6 +122,10 @@ pub struct Game {
     pub blocked: Vec<bool>,
     #[serde(skip, default)]
     pub water_blocked: Vec<bool>,
+    /// Water tiles that are shallow enough for land units to cross. The tile
+    /// stays water (ships can still use it); only the land grid is opened.
+    #[serde(default)]
+    pub ford: Vec<bool>,
     #[serde(skip, default = "default_true")]
     blocked_dirty: bool,
 
@@ -191,6 +200,7 @@ impl Game {
             time: 0.0,
             blocked: Vec::new(),
             water_blocked: Vec::new(),
+            ford: vec![false; (MAP_W * MAP_H) as usize],
             blocked_dirty: true,
             visible: vec![false; (MAP_W * MAP_H) as usize],
             explored: vec![false; (MAP_W * MAP_H) as usize],
@@ -372,17 +382,17 @@ impl Game {
                 }
             }
             MapKind::River => {
-                // A wide diagonal river from one corner to the other.
-                for i in 0..=MAP_W.max(MAP_H) {
-                    let t = i as f32 / MAP_W.max(MAP_H) as f32;
-                    let x = t * MAP_W as f32;
-                    let y = (1.0 - t) * MAP_H as f32;
-                    let half = 2.5 + (t * std::f32::consts::PI).sin() * 2.5;
-                    for dy in -(half as i32)..=(half as i32) {
-                        for dx in -(half as i32)..=(half as i32) {
-                            if (dx * dx + dy * dy) as f32 <= half * half {
-                                self.map.set(x as i32 + dx, y as i32 + dy, Terrain::Water);
-                            }
+                // A wide river across the middle. It runs full width so it
+                // really separates the banks, but stays well clear of the
+                // starting bases (which sit near the corners) so clearing
+                // their starting areas never punches holes in the sea.
+                for x in 0..MAP_W {
+                    let t = x as f32 / MAP_W as f32;
+                    let center = MAP_H as f32 * 0.5 + (t * std::f32::consts::TAU).sin() * 2.0;
+                    let half = 3.0 + (t * std::f32::consts::PI * 3.0).sin().abs() * 2.0;
+                    for y in (center - half).floor() as i32..=(center + half).ceil() as i32 {
+                        if (y as f32 + 0.5 - center).abs() <= half {
+                            self.map.set(x, y, Terrain::Water);
                         }
                     }
                 }
@@ -615,8 +625,9 @@ impl Game {
         }
 
         // No route: find one that goes around buildings by treating only
-        // entities as obstacles, then turn the route into open grass and
-        // clear the resources on it.
+        // entities as obstacles, then open the route. Land becomes grass;
+        // water becomes a ford so the sea stays one connected body while
+        // land units can still cross it.
         let mut soft = self.blocked.clone();
         for y in 0..MAP_H {
             for x in 0..MAP_W {
@@ -653,10 +664,22 @@ impl Game {
                     if !self.map.in_bounds(cx, cy) {
                         continue;
                     }
-                    self.map.set(cx, cy, Terrain::Grass);
-                    self.entities.retain(|e| {
-                        !(e.kind.is_resource() && e.pos.floor() == vec2(cx as f32, cy as f32))
-                    });
+                    if self.map.get(cx, cy) == Terrain::Water {
+                        // Keep the water: just make this tile crossable on foot.
+                        let idx = (cy * MAP_W + cx) as usize;
+                        if idx >= self.ford.len() {
+                            self.ford.resize((MAP_W * MAP_H) as usize, false);
+                        }
+                        self.ford[idx] = true;
+                        self.entities.retain(|e| {
+                            !(e.kind.is_resource() && e.pos.floor() == vec2(cx as f32, cy as f32))
+                        });
+                    } else {
+                        self.map.set(cx, cy, Terrain::Grass);
+                        self.entities.retain(|e| {
+                            !(e.kind.is_resource() && e.pos.floor() == vec2(cx as f32, cy as f32))
+                        });
+                    }
                 }
             }
         }
@@ -1027,6 +1050,7 @@ impl Game {
             TaskKind::Gather => self.update_gather(i, dt),
             TaskKind::Return => self.update_return(i, dt),
             TaskKind::Build => self.update_build(i, dt),
+            TaskKind::Repair => self.update_repair(i, dt),
             TaskKind::Heal => self.update_heal(i, dt),
         }
     }
@@ -1527,9 +1551,12 @@ impl Game {
             Some(n) => {
                 let owner = self.entities[i].owner;
                 let naval = self.entities[i].kind.is_naval();
+                let netter = self.entities[i].kind == Kind::Villager;
+                let fish = n.kind.is_fish();
                 // Resource nodes, or one of your own completed farms.
                 let fits = n.amount > 0
-                    && n.kind.is_fish() == naval
+                    && (fish == naval
+                        || (fish && netter && self.fish_near_shore(n.id)))
                     && (n.kind.is_resource()
                         || (n.kind == Kind::Farm
                             && n.is_complete_building()
@@ -1598,6 +1625,7 @@ impl Game {
         let res = self.entities[i].carry_res;
         let pos = self.entities[i].pos;
         let naval = self.entities[i].kind.is_naval();
+        let netter = self.entities[i].kind == Kind::Villager;
         let owner = self.entities[i].owner;
         let mut candidates: Vec<(u32, f32)> = self
             .entities
@@ -1606,7 +1634,8 @@ impl Game {
                 !e.dead
                     && e.amount > 0
                     && Some(e.id) != exclude
-                    && e.kind.is_fish() == naval
+                    && (e.kind.is_fish() == naval
+                        || (netter && e.kind.is_fish() && self.fish_near_shore(e.id)))
                     && (e.kind.is_resource()
                         || (e.kind == Kind::Farm && e.owner == owner && !naval))
                     && res.map_or(true, |r| e.kind.resource() == Some(r))
@@ -1639,6 +1668,24 @@ impl Game {
                     && p.y < e.footprint_max().y
             })
             .map(|e| e.id)
+    }
+
+    /// True when a shoal is close enough to the shore for a villager to net
+    /// it: at least one walkable land tile touches the shoal's footprint.
+    pub fn fish_near_shore(&self, id: u32) -> bool {
+        let Some(f) = self.entity(id) else {
+            return false;
+        };
+        if !f.kind.is_fish() {
+            return false;
+        }
+        let min = f.footprint_min();
+        let max = f.footprint_max();
+        let min_t = (min.x.floor() as i32, min.y.floor() as i32);
+        let max_t = (max.x.ceil() as i32, max.y.ceil() as i32);
+        self.map
+            .nearest_walkable_around(&self.blocked, min_t, max_t, f.pos)
+            .is_some()
     }
 
     fn nearest_dropoff(&self, owner: u32, pos: Vec2, naval: bool) -> Option<u32> {
@@ -1789,6 +1836,94 @@ impl Game {
             if self.path_done(i) && !self.path_unit_to_entity(i, fid) {
                 self.set_idle(i);
                 return;
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Repairs
+    // -----------------------------------------------------------------
+
+    /// Villagers restore the health of a damaged friendly building. The work
+    /// costs wood (half of the building's original wood cost for a full
+    /// repair) and cannot continue once the owner runs out.
+    fn update_repair(&mut self, i: usize, dt: f32) {
+        let Some(tid) = self.entities[i].task.target else {
+            self.set_idle(i);
+            return;
+        };
+        let owner = self.entities[i].owner.unwrap_or(0);
+        let (valid, full, tpos, bkind) = match self.entity(tid) {
+            Some(t) => (
+                t.owner == Some(owner) && !t.dead && t.is_complete_building(),
+                t.hp >= t.max_hp,
+                t.pos,
+                t.kind,
+            ),
+            None => {
+                self.set_idle(i);
+                return;
+            }
+        };
+        if !valid || full {
+            self.set_idle(i);
+            return;
+        }
+        let dist = self
+            .entity(tid)
+            .map(|t| t.dist_to(self.entities[i].pos))
+            .unwrap_or(f32::MAX);
+        if dist <= 1.8 {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            let max_hp = self.entity(tid).map(|t| t.max_hp).unwrap_or(1.0);
+            let missing = self
+                .entity(tid)
+                .map(|t| (t.max_hp - t.hp).max(0.0))
+                .unwrap_or(0.0);
+            let build_time = stats(bkind).build_time.max(1.0);
+            let hp = ((max_hp / build_time) * dt).min(missing);
+
+            // Charge wood gradually: a full repair costs half the build cost.
+            let wood_full = stats(bkind).cost[Res::Wood.idx()] as f32 * REPAIR_COST_FRAC;
+            let cost_per_hp = if max_hp > 0.0 {
+                wood_full / max_hp
+            } else {
+                0.0
+            };
+            let debt = self.entities[i].repair_debt + hp * cost_per_hp;
+            let due = debt.floor() as u32;
+            self.entities[i].repair_debt = debt - due as f32;
+            if due > 0 {
+                let mut cost = [0u32; 4];
+                cost[Res::Wood.idx()] = due;
+                if !self.players[owner as usize].pay(&cost) {
+                    self.entities[i].repair_debt += due as f32;
+                    if owner == self.player {
+                        self.notify("Not enough wood to repair");
+                        self.play_sfx(SfxEvent::Error);
+                    }
+                    self.set_idle(i);
+                    return;
+                }
+            }
+            if let Some(t) = self.entity_mut(tid) {
+                t.hp = (t.hp + hp).min(t.max_hp);
+            }
+            if owner == self.player {
+                self.entities[i].gather_timer += dt;
+                if self.entities[i].gather_timer >= 0.5 {
+                    self.entities[i].gather_timer -= 0.5;
+                    self.play_sfx(SfxEvent::Build);
+                }
+            }
+        } else {
+            let need_repath =
+                self.path_done(i) || tpos.distance_squared(self.entities[i].last_goal) > 1.0;
+            if need_repath {
+                self.entities[i].last_goal = tpos;
+                self.path_unit_to_entity(i, tid);
             }
             self.move_unit(i, dt);
         }
@@ -1999,13 +2134,26 @@ impl Game {
                     applied = true;
                 }
                 Command::Gather(tid) => {
-                    let naval = self.entities[i].kind.is_naval();
+                    let kind = self.entities[i].kind;
+                    let naval = kind.is_naval();
                     let fish = self.entity(tid).map(|t| t.kind.is_fish()).unwrap_or(false);
-                    // Fishing boats only work the water; villagers only the land.
-                    if stats(self.entities[i].kind).gather && naval == fish {
+                    // Fishing boats work the water; villagers work the land and
+                    // can also net shoals that come in close to the shore.
+                    let nets = fish && kind == Kind::Villager && self.fish_near_shore(tid);
+                    if stats(kind).gather && (naval == fish || nets) {
+                        if nets && !self.path_unit_to_entity(i, tid) {
+                            if owner == self.player {
+                                self.notify("Cannot reach those fish from the shore");
+                                self.play_sfx(SfxEvent::Error);
+                            }
+                            continue;
+                        }
                         self.entities[i].task = Task::gather(tid);
                         self.path_unit_to_entity(i, tid);
                         applied = true;
+                    } else if fish && stats(kind).gather && !nets && owner == self.player {
+                        self.notify("Those fish are too far from the shore");
+                        self.play_sfx(SfxEvent::Error);
                     }
                 }
                 Command::Attack(tid) => {
@@ -2027,6 +2175,36 @@ impl Game {
                         self.entities[i].task = Task::building(fid);
                         self.path_unit_to_entity(i, fid);
                         applied = true;
+                    }
+                }
+                Command::Repair(tid) => {
+                    let repairable = self.entities[i].kind == Kind::Villager
+                        && self
+                            .entity(tid)
+                            .map(|t| {
+                                t.owner == Some(owner)
+                                    && !t.dead
+                                    && t.is_complete_building()
+                                    && t.hp < t.max_hp
+                            })
+                            .unwrap_or(false);
+                    if repairable {
+                        self.entities[i].task = Task::repairing(tid);
+                        self.path_unit_to_entity(i, tid);
+                        applied = true;
+                    } else if self.entities[i].kind == Kind::Villager
+                        && owner == self.player
+                        && self
+                            .entity(tid)
+                            .map(|t| t.owner == Some(owner) && t.is_complete_building())
+                            .unwrap_or(false)
+                    {
+                        let name = self
+                            .entity(tid)
+                            .map(|t| stats(t.kind).name)
+                            .unwrap_or("Building");
+                        self.notify(format!("{} is already at full health", name));
+                        self.play_sfx(SfxEvent::Error);
                     }
                 }
                 Command::Heal(tid) => {
@@ -2466,6 +2644,12 @@ impl Game {
 
     pub fn rebuild_blocked(&mut self) {
         let mut land = self.map.base_blocked();
+        // A ford is water that land units may walk over (a bridge/shallow).
+        for (idx, is_ford) in self.ford.iter().enumerate() {
+            if *is_ford && idx < land.len() {
+                land[idx] = false;
+            }
+        }
         let mut water: Vec<bool> = self
             .map
             .terrain
@@ -2965,6 +3149,59 @@ mod tests {
     }
 
     #[test]
+    fn villagers_repair_damaged_buildings_with_wood() {
+        let mut g = Game::new(21);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let max_hp = g.entity(tc).unwrap().max_hp;
+        g.entity_mut(tc).unwrap().hp = 600.0;
+        let v = g.units_of(0, Kind::Villager)[0];
+        let wood_before = g.players[0].resources[Res::Wood.idx()];
+        g.issue_command(&[v], Command::Repair(tc), 0);
+        step(&mut g, 6.0);
+        let hp = g.entity(tc).unwrap().hp;
+        assert!(hp > 600.0, "building was not repaired: {hp}");
+        assert!(hp <= max_hp, "repair overhealed the building");
+        assert!(
+            g.players[0].resources[Res::Wood.idx()] < wood_before,
+            "repair cost no wood"
+        );
+    }
+
+    #[test]
+    fn repair_stops_when_out_of_wood() {
+        let mut g = Game::new(22);
+        g.players[0].resources = [1000; 4];
+        let house = {
+            let tc = g.buildings_of(0, Kind::TownCenter)[0];
+            let pos = g.entity(tc).unwrap().pos;
+            let tile = g.find_spot_near(Kind::House, pos).unwrap();
+            let id = g.place_building(Kind::House, 0, tile).unwrap();
+            g.entity_mut(id).unwrap().build_progress = 1.0;
+            g.entity_mut(id).unwrap().hp = 100.0;
+            id
+        };
+        g.players[0].resources[Res::Wood.idx()] = 0;
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Repair(house), 0);
+        step(&mut g, 10.0);
+        let hp = g.entity(house).unwrap().hp;
+        assert!(hp > 100.0, "no repair happened before the wood ran out");
+        assert!(hp < 550.0, "repair continued without wood: {hp}");
+        assert_eq!(g.players[0].resources[Res::Wood.idx()], 0);
+    }
+
+    #[test]
+    fn full_health_buildings_are_not_repairable() {
+        let mut g = Game::new(23);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Repair(tc), 0);
+        assert_eq!(g.entity(v).unwrap().task.kind, TaskKind::Idle);
+    }
+
+    #[test]
     fn map_variants_have_seas_and_fish() {
         for (i, kind) in MapKind::ALL.iter().enumerate() {
             let g = Game::new_with_map(7 + i as u64, *kind);
@@ -2987,6 +3224,68 @@ mod tests {
         let arch = Game::new_with_map(3, MapKind::Archipelago);
         let count = |g: &Game| g.entities.iter().filter(|e| e.kind.is_fish()).count();
         assert!(count(&arch) > count(&lakes));
+    }
+
+    fn water_components(g: &Game) -> usize {
+        let mut seen = vec![false; (MAP_W * MAP_H) as usize];
+        let mut components = 0;
+        for y in 0..MAP_H {
+            for x in 0..MAP_W {
+                let i = (y * MAP_W + x) as usize;
+                if seen[i] || g.map.get(x, y) != Terrain::Water {
+                    continue;
+                }
+                components += 1;
+                seen[i] = true;
+                let mut queue = vec![(x, y)];
+                while let Some((cx, cy)) = queue.pop() {
+                    for (dx, dy) in [
+                        (1, 0),
+                        (-1, 0),
+                        (0, 1),
+                        (0, -1),
+                        (1, 1),
+                        (1, -1),
+                        (-1, 1),
+                        (-1, -1),
+                    ] {
+                        let (nx, ny) = (cx + dx, cy + dy);
+                        if !g.map.in_bounds(nx, ny) {
+                            continue;
+                        }
+                        let j = (ny * MAP_W + nx) as usize;
+                        if !seen[j] && g.map.get(nx, ny) == Terrain::Water {
+                            seen[j] = true;
+                            queue.push((nx, ny));
+                        }
+                    }
+                }
+            }
+        }
+        components
+    }
+
+    #[test]
+    fn river_map_keeps_one_connected_sea_with_a_ford() {
+        for seed in [404, 7, 99] {
+            let g = Game::new_with_map(seed, MapKind::River);
+            assert_eq!(
+                water_components(&g),
+                1,
+                "seed {seed}: river split into disconnected seas"
+            );
+        }
+        // Campaign 4 uses the river map with extra starting buildings.
+        let g = Game::new_level(3);
+        assert_eq!(water_components(&g), 1, "campaign 4 split the river");
+        let ford = g.ford.iter().enumerate().find(|(_, f)| **f).map(|(i, _)| i);
+        let ford = ford.expect("river crossing has no ford");
+        assert_eq!(
+            g.map.terrain[ford],
+            Terrain::Water,
+            "ford should stay water"
+        );
+        assert!(!g.blocked[ford], "ford should be walkable");
     }
 
     #[test]
@@ -3021,6 +3320,66 @@ mod tests {
             "fishing boat never delivered food"
         );
         assert!(g.entity(dock).is_some());
+    }
+
+    #[test]
+    fn villagers_net_fish_near_the_shore() {
+        let mut g = Game::new(5);
+        // Carve a pond next to the player's base.
+        let c = g.bases[0] + vec2(10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        for y in y0..y0 + 5 {
+            for x in x0..x0 + 5 {
+                g.map.set(x, y, Terrain::Water);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= x0 as f32
+                && p.x < (x0 + 5) as f32
+                && p.y >= y0 as f32
+                && p.y < (y0 + 5) as f32)
+        });
+        g.rebuild_blocked();
+        // A shoal in the tile that touches the west shore.
+        let fish = g.spawn_resource(Kind::Fish, vec2(x0 as f32 + 0.5, y0 as f32 + 2.5));
+        assert!(g.fish_near_shore(fish), "shore shoal should be nettable");
+        let v = g.spawn_unit(Kind::Villager, 0, vec2(x0 as f32 - 2.5, y0 as f32 + 2.5));
+        g.issue_command(&[v], Command::Gather(fish), 0);
+        // Walk to the shore (~0.5s) plus one 0.8s gather tick.
+        step(&mut g, 2.0);
+        let villager = g.entity(v).unwrap();
+        assert_eq!(
+            villager.carry_res,
+            Some(Res::Food),
+            "villager never worked the shore shoal"
+        );
+        assert!(villager.carry > 0, "villager caught no fish");
+    }
+
+    #[test]
+    fn deep_water_fish_cannot_be_netted() {
+        let mut g = Game::new(5);
+        let c = g.bases[0] + vec2(10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        for y in y0..y0 + 7 {
+            for x in x0..x0 + 7 {
+                g.map.set(x, y, Terrain::Water);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= x0 as f32
+                && p.x < (x0 + 7) as f32
+                && p.y >= y0 as f32
+                && p.y < (y0 + 7) as f32)
+        });
+        g.rebuild_blocked();
+        let fish = g.spawn_resource(Kind::Fish, vec2(x0 as f32 + 3.5, y0 as f32 + 3.5));
+        assert!(!g.fish_near_shore(fish), "deep shoal should be out of reach");
+        let v = g.spawn_unit(Kind::Villager, 0, vec2(x0 as f32 - 2.5, y0 as f32 + 3.5));
+        g.issue_command(&[v], Command::Gather(fish), 0);
+        assert_eq!(g.entity(v).unwrap().task.kind, TaskKind::Idle);
     }
 
     #[test]

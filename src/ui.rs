@@ -782,6 +782,16 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                 );
             }
         }
+        if first.owner == Some(g.player) && first.is_complete_building() && first.hp < first.max_hp
+        {
+            hud_text(
+                "Right-click with villagers to repair",
+                pos.x,
+                pos.y + 58.0 * s,
+                12.0,
+                Color::new(0.72, 0.68, 0.55, 1.0),
+            );
+        }
         // Production queue.
         if !first.queue.is_empty() {
             let mut qx = pos.x + 330.0 * s;
@@ -1714,7 +1724,7 @@ pub fn draw_help() {
         "Left click            select unit / building",
         "Double click          select all of that type on screen",
         "Drag                  box-select your units",
-        "Right click           move, gather, attack, build, set rally",
+        "Right click           move, gather, attack, build, repair, set rally",
         "Shift + click         add to selection",
         "Ctrl/ Cmd + 1-9       assign control group",
         "1-9 (tap twice)       select group (and jump camera)",
@@ -1737,7 +1747,9 @@ pub fn draw_help() {
         "Build houses for population, barracks for soldiers, and",
         "watch towers to defend; advance through the ages to",
         "strengthen your army. Rally a Town Center onto a resource",
-        "and new villagers start gathering it.",
+        "and new villagers start gathering it. Damaged buildings can",
+        "be repaired: select a villager and right-click the building",
+        "(costs wood, half the building's original price per full repair).",
         "",
         "Complete the mission objective to win.",
         "If your Town Center is destroyed, you are defeated.",

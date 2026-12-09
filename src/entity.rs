@@ -602,6 +602,7 @@ pub enum TaskKind {
     Gather,
     Return,
     Build,
+    Repair,
     Attack,
     AttackMove,
     Heal,
@@ -650,6 +651,14 @@ impl Task {
     pub fn building(target: u32) -> Self {
         Self {
             kind: TaskKind::Build,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn repairing(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Repair,
             target: Some(target),
             dest: Vec2::ZERO,
         }
@@ -717,6 +726,9 @@ pub struct Entity {
     pub carry_res: Option<Res>,
     pub amount: u32,
     pub build_progress: f32,
+    /// Fractional wood owed for repairs done since the last whole-wood payment.
+    #[serde(default)]
+    pub repair_debt: f32,
     pub queue: Vec<QueueItem>,
     pub rally: Vec2,
 
@@ -749,6 +761,7 @@ impl Entity {
             carry_res: None,
             amount,
             build_progress: 1.0,
+            repair_debt: 0.0,
             queue: Vec::new(),
             rally: pos,
             dead: false,

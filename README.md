@@ -14,13 +14,14 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - **Horse Carriage**: a heavy armoured cavalry unit trained at the Barracks.
 - **Siege vehicles**: a **Battering Ram** (armoured, slow, and devastating against buildings) and a **Catapult** (long-ranged stone thrower), both trained at the Barracks and both dealing heavy bonus damage to structures.
 - **Temple and Preachers**: build a Temple (175 wood) and train Preachers, support units that heal wounded allies – right-click a wounded unit to tend it, or they automatically help nearby allies. Preachers do not fight.
-- **Naval warfare**: fish shoals (and rich tuna shoals) in the seas, fishing boats that net food and drop it at a Dock, and war galleys that loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
-- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas and fish, plus **easy, medium and hard** computer opponents and a choice of **1, 2 or 3 opponents** (up to four players in total, each with its own colour and base).
+- **Fishing**: villagers can net fish shoals that touch the shore (right-click a shoal from the bank), and fishing boats work the open sea and drop their catch at a Dock. War galleys rule the water and loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
+- **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands (a wide river with a ford across it), each with its own seas and fish, plus **easy, medium and hard** computer opponents and a choice of **1, 2 or 3 opponents** (up to four players in total, each with its own colour and base).
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
 - Combat with melee and projectile attacks, armor, Town Center and Watch Tower arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses, barracks and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
 - **Campaign with six missions** (conquest, survival and economy objectives), each on its own map, with progressive unlocking and a level-select screen, plus skirmish on a chosen map.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens. The alarm notices when your buildings are under attack.
+- **Repairs**: villagers can mend damaged buildings (right-click your own damaged building) at the cost of wood, so a tower that survived a raid is not permanently weakened. Computer opponents repair too when they have spare villagers.
 - In-game Escape menu: resume, save the game, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select, Shift-additive selection and an adjustable HUD text size (Ctrl + = / Ctrl + -).
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
@@ -52,7 +53,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Shift + click | Add/remove from selection |
 | Ctrl/Cmd + 1-9 | Assign control group |
 | 1-9 (tap twice) | Select control group (and centre camera) |
-| Right click | Context command: move, gather, attack, build, heal (with a Preacher), set rally |
+| Right click | Context command: move, gather, attack, build, heal (with a Preacher), repair (a damaged building), set rally |
 | WASD / arrows / screen edge | Pan camera |
 | Shift + WASD / arrows | Pan the camera faster |
 | Ctrl + = / Ctrl + - | Increase / decrease HUD text size |
@@ -82,8 +83,8 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 4. Train Militia, Archers, Spearmen, Knights, Horse Archers and Horse Carriages, then right-click the enemy base to attack. Spearmen counter cavalry.
 5. Advance ages at the Town Center to make your new units stronger.
 6. Build a **Temple** (175 wood) to train **Preachers**, who heal your wounded units.
-7. Build a **Dock** (150 wood) on the shore, then train **Fishing Boats** to net the fish shoals and **War Galleys** to rule the water.
-8. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own.
+7. Villagers can net fish shoals near the shore; build a **Dock** (150 wood) for the open sea, then train **Fishing Boats** to net deep-water shoals and **War Galleys** to rule the water.
+8. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own. Select villagers and right-click one of your damaged buildings to repair it (it costs wood, half the building's original price for a full repair).
 
 ## Campaign
 
@@ -124,7 +125,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-62 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
+68 tests cover pathfinding, world generation, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
 
 ## Prior art
 

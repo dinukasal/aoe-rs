@@ -145,6 +145,38 @@ impl AiState {
             }
         }
 
+        // --- Repairs: spare villagers mend the most damaged building.
+        if g.players[owner as usize].resources[Res::Wood.idx()] >= 20 {
+            let hurt = g
+                .entities
+                .iter()
+                .filter(|e| {
+                    !e.dead
+                        && e.owner == Some(owner)
+                        && e.is_complete_building()
+                        && e.hp < e.max_hp * 0.6
+                })
+                .min_by(|a, b| a.hp_frac().partial_cmp(&b.hp_frac()).unwrap())
+                .map(|e| e.id);
+            if let Some(bid) = hurt {
+                let repairers: Vec<u32> = g
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        !e.dead
+                            && e.owner == Some(owner)
+                            && e.kind == Kind::Villager
+                            && e.task.kind == TaskKind::Idle
+                    })
+                    .map(|e| e.id)
+                    .take(2)
+                    .collect();
+                if !repairers.is_empty() {
+                    g.issue_command(&repairers, Command::Repair(bid), owner);
+                }
+            }
+        }
+
         // --- Idle villagers go back to work.
         let villagers = g.units_of(owner, Kind::Villager);
         for v in &villagers {
@@ -352,7 +384,10 @@ fn nearest_resource(g: &Game, pos: Vec2, want: Option<Res>, owner: u32) -> Optio
         .iter()
         .filter(|e| {
             !e.dead
-                && !e.kind.is_fish() // the AI has no navy
+                // Villagers net the shoals that come close to the shore; the
+                // AI still has no navy, so deep-water fish stay off limits.
+                && (!e.kind.is_fish()
+                    || (want == Some(Res::Food) && g.fish_near_shore(e.id)))
                 && e.amount > 0
                 && ((e.kind.is_resource()
                     && want.map_or(true, |r| e.kind.resource() == Some(r)))
