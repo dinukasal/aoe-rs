@@ -1555,8 +1555,7 @@ impl Game {
                 let fish = n.kind.is_fish();
                 // Resource nodes, or one of your own completed farms.
                 let fits = n.amount > 0
-                    && (fish == naval
-                        || (fish && netter && self.fish_near_shore(n.id)))
+                    && (fish == naval || (fish && netter && self.fish_near_shore(n.id)))
                     && (n.kind.is_resource()
                         || (n.kind == Kind::Farm
                             && n.is_complete_building()
@@ -1845,18 +1844,19 @@ impl Game {
     // Repairs
     // -----------------------------------------------------------------
 
-    /// Villagers restore the health of a damaged friendly building. The work
-    /// costs wood (half of the building's original wood cost for a full
-    /// repair) and cannot continue once the owner runs out.
+    /// Villagers restore the health of a damaged friendly building or
+    /// military vehicle. The work costs half of the target's original price
+    /// for a full repair (across every resource it cost) and cannot continue
+    /// once the owner runs out.
     fn update_repair(&mut self, i: usize, dt: f32) {
         let Some(tid) = self.entities[i].task.target else {
             self.set_idle(i);
             return;
         };
         let owner = self.entities[i].owner.unwrap_or(0);
-        let (valid, full, tpos, bkind) = match self.entity(tid) {
+        let (valid, full, tpos, tkind) = match self.entity(tid) {
             Some(t) => (
-                t.owner == Some(owner) && !t.dead && t.is_complete_building(),
+                t.owner == Some(owner) && !t.dead && t.is_repairable(),
                 t.hp >= t.max_hp,
                 t.pos,
                 t.kind,
@@ -1882,26 +1882,32 @@ impl Game {
                 .entity(tid)
                 .map(|t| (t.max_hp - t.hp).max(0.0))
                 .unwrap_or(0.0);
-            let build_time = stats(bkind).build_time.max(1.0);
-            let hp = ((max_hp / build_time) * dt).min(missing);
-
-            // Charge wood gradually: a full repair costs half the build cost.
-            let wood_full = stats(bkind).cost[Res::Wood.idx()] as f32 * REPAIR_COST_FRAC;
-            let cost_per_hp = if max_hp > 0.0 {
-                wood_full / max_hp
+            let s = stats(tkind);
+            let work_time = if tkind.is_building() {
+                s.build_time
             } else {
-                0.0
-            };
-            let debt = self.entities[i].repair_debt + hp * cost_per_hp;
-            let due = debt.floor() as u32;
-            self.entities[i].repair_debt = debt - due as f32;
-            if due > 0 {
-                let mut cost = [0u32; 4];
-                cost[Res::Wood.idx()] = due;
-                if !self.players[owner as usize].pay(&cost) {
-                    self.entities[i].repair_debt += due as f32;
+                s.train_time
+            }
+            .max(1.0);
+            let hp = ((max_hp / work_time) * dt).min(missing);
+
+            // Charge each resource gradually: a full repair costs half of the
+            // target's original price.
+            let max_hp = max_hp.max(1.0);
+            let mut due = [0u32; 4];
+            for r in 0..4 {
+                let per_hp = s.cost[r] as f32 * REPAIR_COST_FRAC / max_hp;
+                let debt = self.entities[i].repair_debt[r] + hp * per_hp;
+                due[r] = debt.floor() as u32;
+                self.entities[i].repair_debt[r] = debt - due[r] as f32;
+            }
+            if due.iter().any(|&d| d > 0) {
+                if !self.players[owner as usize].pay(&due) {
+                    for r in 0..4 {
+                        self.entities[i].repair_debt[r] += due[r] as f32;
+                    }
                     if owner == self.player {
-                        self.notify("Not enough wood to repair");
+                        self.notify("Not enough resources to repair");
                         self.play_sfx(SfxEvent::Error);
                     }
                     self.set_idle(i);
@@ -2178,31 +2184,24 @@ impl Game {
                     }
                 }
                 Command::Repair(tid) => {
+                    let target = self.entity(tid).map(|t| {
+                        (
+                            t.owner == Some(owner) && !t.dead && t.is_repairable(),
+                            t.hp < t.max_hp,
+                            stats(t.kind).name,
+                        )
+                    });
                     let repairable = self.entities[i].kind == Kind::Villager
-                        && self
-                            .entity(tid)
-                            .map(|t| {
-                                t.owner == Some(owner)
-                                    && !t.dead
-                                    && t.is_complete_building()
-                                    && t.hp < t.max_hp
-                            })
-                            .unwrap_or(false);
+                        && target.map(|t| t.0 && t.1).unwrap_or(false);
                     if repairable {
                         self.entities[i].task = Task::repairing(tid);
                         self.path_unit_to_entity(i, tid);
                         applied = true;
                     } else if self.entities[i].kind == Kind::Villager
                         && owner == self.player
-                        && self
-                            .entity(tid)
-                            .map(|t| t.owner == Some(owner) && t.is_complete_building())
-                            .unwrap_or(false)
+                        && target.map(|t| t.0 && !t.1).unwrap_or(false)
                     {
-                        let name = self
-                            .entity(tid)
-                            .map(|t| stats(t.kind).name)
-                            .unwrap_or("Building");
+                        let name = target.map(|t| t.2).unwrap_or("Target");
                         self.notify(format!("{} is already at full health", name));
                         self.play_sfx(SfxEvent::Error);
                     }
@@ -3202,6 +3201,49 @@ mod tests {
     }
 
     #[test]
+    fn villagers_repair_damaged_military_vehicles_with_resources() {
+        let mut g = Game::new(24);
+        g.players[0].resources = [1000; 4];
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let ram = g.spawn_unit(Kind::BatteringRam, 0, p);
+        g.entity_mut(ram).unwrap().hp = 100.0;
+        let v = g.units_of(0, Kind::Villager)[0];
+        let wood = g.players[0].resources[Res::Wood.idx()];
+        let gold = g.players[0].resources[Res::Gold.idx()];
+        g.issue_command(&[v], Command::Repair(ram), 0);
+        step(&mut g, 8.0);
+        let hp = g.entity(ram).unwrap().hp;
+        assert!(hp > 100.0, "vehicle was not repaired: {hp}");
+        assert!(hp <= g.entity(ram).unwrap().max_hp);
+        assert!(
+            g.players[0].resources[Res::Wood.idx()] < wood,
+            "repair cost no wood"
+        );
+        assert!(
+            g.players[0].resources[Res::Gold.idx()] < gold,
+            "repair cost no gold"
+        );
+    }
+
+    #[test]
+    fn preacher_heals_wounded_people() {
+        let mut g = Game::new(22);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let preacher = g.spawn_unit(Kind::Preacher, 0, p);
+        let villager = g.spawn_unit(Kind::Villager, 0, p + vec2(0.8, 0.0));
+        g.entity_mut(villager).unwrap().hp = 10.0;
+        g.rebuild_blocked();
+        g.issue_command(&[preacher], Command::Heal(villager), 0);
+        step(&mut g, 2.0);
+        assert!(
+            g.entity(villager).unwrap().hp > 10.0,
+            "preacher never healed the wounded villager"
+        );
+    }
+
+    #[test]
     fn map_variants_have_seas_and_fish() {
         for (i, kind) in MapKind::ALL.iter().enumerate() {
             let g = Game::new_with_map(7 + i as u64, *kind);
@@ -3376,7 +3418,10 @@ mod tests {
         });
         g.rebuild_blocked();
         let fish = g.spawn_resource(Kind::Fish, vec2(x0 as f32 + 3.5, y0 as f32 + 3.5));
-        assert!(!g.fish_near_shore(fish), "deep shoal should be out of reach");
+        assert!(
+            !g.fish_near_shore(fish),
+            "deep shoal should be out of reach"
+        );
         let v = g.spawn_unit(Kind::Villager, 0, vec2(x0 as f32 - 2.5, y0 as f32 + 3.5));
         g.issue_command(&[v], Command::Gather(fish), 0);
         assert_eq!(g.entity(v).unwrap().task.kind, TaskKind::Idle);

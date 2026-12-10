@@ -21,7 +21,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - Computer opponent that gathers, builds houses, barracks and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
 - **Campaign with six missions** (conquest, survival and economy objectives), each on its own map, with progressive unlocking and a level-select screen, plus skirmish on a chosen map.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens. The alarm notices when your buildings are under attack.
-- **Repairs**: villagers can mend damaged buildings (right-click your own damaged building) at the cost of wood, so a tower that survived a raid is not permanently weakened. Computer opponents repair too when they have spare villagers.
+- **Repairs**: villagers can mend damaged buildings and military vehicles (right-click your own damaged building, siege engine or war carriage) at the cost of half its original price in resources, so a tower that survived a raid is not permanently weakened. Computer opponents repair too when they have spare villagers.
 - In-game Escape menu: resume, save the game, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select, Shift-additive selection and an adjustable HUD text size (Ctrl + = / Ctrl + -).
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
@@ -53,9 +53,10 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Shift + click | Add/remove from selection |
 | Ctrl/Cmd + 1-9 | Assign control group |
 | 1-9 (tap twice) | Select control group (and centre camera) |
-| Right click | Context command: move, gather, attack, build, heal (with a Preacher), repair (a damaged building), set rally |
+| Right click | Context command: move, gather, attack, build, heal (with a Preacher), repair (a damaged building or military vehicle), set rally |
 | WASD / arrows / screen edge | Pan camera |
 | Shift + WASD / arrows | Pan the camera faster |
+| Space + drag / middle drag | Pan the map |
 | Ctrl + = / Ctrl + - | Increase / decrease HUD text size |
 | Mouse wheel | Zoom |
 | H | Select all Town Centers |
@@ -84,7 +85,7 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 5. Advance ages at the Town Center to make your new units stronger.
 6. Build a **Temple** (175 wood) to train **Preachers**, who heal your wounded units.
 7. Villagers can net fish shoals near the shore; build a **Dock** (150 wood) for the open sea, then train **Fishing Boats** to net deep-water shoals and **War Galleys** to rule the water.
-8. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own. Select villagers and right-click one of your damaged buildings to repair it (it costs wood, half the building's original price for a full repair).
+8. **Complete the mission objective** – usually destroying the enemy Town Center – and protect your own. Select villagers and right-click one of your damaged buildings or military vehicles to repair it (it costs half of its original price for a full repair).
 
 ## Campaign
 

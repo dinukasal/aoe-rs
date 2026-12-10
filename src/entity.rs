@@ -183,6 +183,12 @@ impl Kind {
         matches!(self, Kind::Knight | Kind::HorseArcher | Kind::Chariot)
     }
 
+    /// Crewed military machines (siege engines and war carriages). Unlike
+    /// soldiers these are hardware, so villagers can repair them.
+    pub fn is_military_vehicle(self) -> bool {
+        matches!(self, Kind::Chariot | Kind::BatteringRam | Kind::Catapult)
+    }
+
     /// Units that only travel on water.
     pub fn is_naval(self) -> bool {
         matches!(self, Kind::FishingBoat | Kind::WarShip)
@@ -726,9 +732,10 @@ pub struct Entity {
     pub carry_res: Option<Res>,
     pub amount: u32,
     pub build_progress: f32,
-    /// Fractional wood owed for repairs done since the last whole-wood payment.
-    #[serde(default)]
-    pub repair_debt: f32,
+    /// Fractional resources owed for repairs done since the last payment,
+    /// one accumulator per resource.
+    #[serde(default, deserialize_with = "deserialize_repair_debt")]
+    pub repair_debt: [f32; 4],
     pub queue: Vec<QueueItem>,
     pub rally: Vec2,
 
@@ -761,7 +768,7 @@ impl Entity {
             carry_res: None,
             amount,
             build_progress: 1.0,
-            repair_debt: 0.0,
+            repair_debt: [0.0; 4],
             queue: Vec::new(),
             rally: pos,
             dead: false,
@@ -810,4 +817,27 @@ impl Entity {
     pub fn is_complete_building(&self) -> bool {
         self.kind.is_building() && self.build_progress >= 1.0
     }
+
+    /// Finished buildings and military vehicles can be mended by villagers.
+    pub fn is_repairable(&self) -> bool {
+        self.is_complete_building() || self.kind.is_military_vehicle()
+    }
+}
+
+/// Repair debt used to be a single wood accumulator; accept both the old
+/// scalar (from existing save games) and the current per-resource array.
+fn deserialize_repair_debt<'de, D>(d: D) -> Result<[f32; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RepairDebt {
+        Legacy(f32),
+        Current([f32; 4]),
+    }
+    Ok(match RepairDebt::deserialize(d)? {
+        RepairDebt::Legacy(v) => [v, 0.0, 0.0, 0.0],
+        RepairDebt::Current(v) => v,
+    })
 }

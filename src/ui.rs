@@ -782,8 +782,7 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                 );
             }
         }
-        if first.owner == Some(g.player) && first.is_complete_building() && first.hp < first.max_hp
-        {
+        if first.owner == Some(g.player) && first.is_repairable() && first.hp < first.max_hp {
             hud_text(
                 "Right-click with villagers to repair",
                 pos.x,
@@ -1731,7 +1730,7 @@ pub fn draw_help() {
         "WASD / arrows / edge  pan camera",
         "Shift + WASD/arrows   pan faster",
         "Ctrl + = / Ctrl + -   HUD text size",
-        "Space + drag          pan the map",
+        "Space / middle drag pan the map",
         "Mouse wheel           zoom",
         "H                     select all Town Centers",
         ".                     cycle idle villagers",
@@ -1747,9 +1746,9 @@ pub fn draw_help() {
         "Build houses for population, barracks for soldiers, and",
         "watch towers to defend; advance through the ages to",
         "strengthen your army. Rally a Town Center onto a resource",
-        "and new villagers start gathering it. Damaged buildings can",
-        "be repaired: select a villager and right-click the building",
-        "(costs wood, half the building's original price per full repair).",
+        "and new villagers start gathering it. Damaged buildings and",
+        "military vehicles can be repaired: select a villager and right-click",
+        "the target (costs half of its original price per full repair).",
         "",
         "Complete the mission objective to win.",
         "If your Town Center is destroyed, you are defeated.",

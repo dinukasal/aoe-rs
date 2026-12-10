@@ -272,6 +272,11 @@ async fn main() {
                         cam.center -= Camera::un_iso((mouse - last_mouse) / cam.zoom);
                         drag_start = None;
                     }
+                    // Drag with the middle mouse button to pan the map too.
+                    if is_mouse_button_down(MouseButton::Middle) {
+                        cam.center -= Camera::un_iso((mouse - last_mouse) / cam.zoom);
+                        drag_start = None;
+                    }
                     cam.clamp();
                     game.mouse_world = cam.screen_to_world(mouse);
 
@@ -685,7 +690,7 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
         Some((tid, t)) if t.kind.is_resource() => Command::Gather(tid),
         Some((tid, t))
             if t.owner == Some(0)
-                && t.is_complete_building()
+                && t.is_repairable()
                 && t.hp < t.max_hp
                 && selected.iter().any(|id| {
                     game.entity(*id)
@@ -931,10 +936,7 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                                 && e.is_complete_building()
                                 && matches!(
                                     e.kind,
-                                    Kind::TownCenter
-                                        | Kind::Barracks
-                                        | Kind::Dock
-                                        | Kind::Temple
+                                    Kind::TownCenter | Kind::Barracks | Kind::Dock | Kind::Temple
                                 )
                         })
                         .unwrap_or(false)
