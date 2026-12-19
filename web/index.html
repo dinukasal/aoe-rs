@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <title>Age of Rust</title>
+    <style>
+      html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; }
+      canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+    </style>
+    <!-- Google Analytics -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-8EG1JXCSR4"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+      gtag('config', 'G-8EG1JXCSR4');
+    </script>
+  </head>
+  <body>
+    <canvas id="glcanvas" tabindex="1" oncontextmenu="return false"></canvas>
+    <script src="mq_js_bundle.js"></script>
+    <script>
+      // Save-game storage bridge: Rust calls these through wasm imports and
+      // the data lives in localStorage, so saves survive page reloads.
+      // Keys are "aoe:save:<name>", matching src/storage.rs.
+      miniquad_add_plugin({
+        register_plugin: function (importObject) {
+          var PREFIX = "aoe:save:";
+          var enc = new TextEncoder();
+          var dec = new TextDecoder();
+          function bytes(ptr, len) {
+            return new Uint8Array(wasm_memory.buffer, ptr, len);
+          }
+          function readStr(ptr, len) {
+            return dec.decode(bytes(ptr, len));
+          }
+          function writeStr(ptr, max, str) {
+            var out = enc.encode(str);
+            if (out.length <= max) bytes(ptr, out.length).set(out);
+            return out.length;
+          }
+          importObject.env.aoe_storage_set = function (kp, kl, vp, vl) {
+            var key = readStr(kp, kl);
+            var value = readStr(vp, vl);
+            for (var attempt = 0; attempt < 20; attempt++) {
+              try {
+                localStorage.setItem(key, value);
+                return 1;
+              } catch (e) {
+                // Quota exceeded: drop the oldest save and try again.
+                var oldest = null, oldestTime = Infinity;
+                for (var i = 0; i < localStorage.length; i++) {
+                  var k = localStorage.key(i);
+                  if (!k || k.indexOf(PREFIX) !== 0 || k === key || k.indexOf("savegame") < 0) continue;
+                  var m = k.match(/(\d+)/);
+                  var t = m ? parseInt(m[1], 10) : 0;
+                  if (t < oldestTime) { oldestTime = t; oldest = k; }
+                }
+                if (oldest === null) {
+                  console.error("aoe: save failed", e);
+                  return 0;
+                }
+                localStorage.removeItem(oldest);
+              }
+            }
+            return 0;
+          };
+          importObject.env.aoe_storage_get = function (kp, kl, op, om) {
+            var value = localStorage.getItem(readStr(kp, kl));
+            if (value === null) return -1;
+            return writeStr(op, om, value);
+          };
+          importObject.env.aoe_storage_remove = function (kp, kl) {
+            localStorage.removeItem(readStr(kp, kl));
+            return 1;
+          };
+          importObject.env.aoe_storage_index = function (op, om) {
+            var items = [];
+            for (var i = 0; i < localStorage.length; i++) {
+              var key = localStorage.key(i);
+              if (!key || key.indexOf(PREFIX) !== 0) continue;
+              var name = key.slice(PREFIX.length);
+              var m = name.match(/(\d+)/);
+              items.push({ name: name, mtime: m ? parseInt(m[1], 10) : 0 });
+            }
+            items.sort(function (a, b) { return b.mtime - a.mtime; });
+            return writeStr(op, om, JSON.stringify(items));
+          };
+          importObject.env.aoe_now_ms = function () {
+            return Date.now();
+          };
+          importObject.env.aoe_start_muted = function () {
+            return /(?:^|[?&])mute(?:=|&|$)/.test(location.search) ? 1 : 0;
+          };
+        },
+      });
+      load("aoe.wasm");
+    </script>
+  </body>
+</html>

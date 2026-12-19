@@ -1,6 +1,6 @@
 //! HUD, menus and overlays.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use macroquad::prelude::*;
 
@@ -23,6 +23,8 @@ pub enum UiAction {
     Pause,
     Menu,
     JumpCamera(Vec2),
+    /// Multiply the camera zoom by this factor (about the screen centre).
+    Zoom(f32),
     /// Show a notice in the HUD (e.g. why a command was refused).
     Notify(String),
 }
@@ -33,6 +35,15 @@ pub enum MenuChoice {
     Campaign,
     Skirmish,
     LoadGame,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsChoice {
+    None,
+    Back,
+    ToggleSound,
+    ToggleMusic,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,12 +120,35 @@ pub fn bump_hud_scale(delta: f32) {
 
 /// Height of the top resource bar.
 pub fn top_bar_h() -> f32 {
-    36.0 * hud_scale()
+    if compact() {
+        66.0
+    } else {
+        36.0 * hud_scale()
+    }
 }
 
 /// Height of the bottom command panel.
 pub fn bottom_h() -> f32 {
-    168.0 * hud_scale()
+    if compact() {
+        132.0
+    } else {
+        168.0 * hud_scale()
+    }
+}
+
+/// Height of the objective strip under the top bar.
+pub fn objective_h() -> f32 {
+    if compact() {
+        24.0
+    } else {
+        26.0 * hud_scale()
+    }
+}
+
+/// Floating minimap rect for phones (the bottom panel is full of buttons).
+fn phone_minimap_rect() -> Rect {
+    let w = ui_size().x;
+    Rect::new(w - 8.0 - 84.0, top_bar_h() + objective_h() + 6.0, 84.0, 84.0)
 }
 
 /// HUD text, drawn at the current scale.
@@ -123,11 +157,138 @@ fn hud_text(t: &str, x: f32, y: f32, size: f32, color: Color) {
 }
 
 pub fn mouse_over_ui(p: Vec2) -> bool {
-    p.y <= top_bar_h() || p.y >= screen_height() - bottom_h()
+    let p = p / ui_scale();
+    if p.y <= top_bar_h() || p.y >= ui_size().y - bottom_h() {
+        return true;
+    }
+    compact() && contains(phone_minimap_rect(), p)
 }
 
 fn contains(r: Rect, p: Vec2) -> bool {
     p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+}
+
+// ---------------------------------------------------------------------------
+// Responsive UI space
+// ---------------------------------------------------------------------------
+
+/// Cached layout facts, recomputed by [`refresh_layout`].
+static UI_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static COMPACT: AtomicBool = AtomicBool::new(false);
+
+/// Extra scale applied to the UI on phones.
+///
+/// `screen_width()` / `mouse_position()` are already in CSS pixels (macroquad
+/// divides the physical framebuffer by the DPI). A phone has only ~360-430
+/// CSS pixels across, so the design canvas is scaled by a fixed factor to get
+/// a ~256-344 unit layout with comfortable text and tap targets. Independent
+/// of the device pixel ratio. On desktop this is 1.0 and nothing changes.
+pub fn ui_scale() -> f32 {
+    f32::from_bits(UI_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+/// Recompute the UI scale from the current window size. Called once per
+/// frame by the main loop (and cheap enough to call on every resize).
+pub fn refresh_layout() {
+    let css_w = screen_width();
+    let css_h = screen_height();
+    let phone = css_w.min(css_h) < 600.0;
+    let scale: f32 = if phone { 1.25 } else { 1.0 };
+    UI_SCALE_BITS.store(scale.to_bits(), Ordering::Relaxed);
+    COMPACT.store(phone, Ordering::Relaxed);
+}
+
+/// Size of the UI in design units (the screen divided by [`ui_scale`]).
+pub fn ui_size() -> Vec2 {
+    let s = ui_scale();
+    vec2(screen_width() / s, screen_height() / s)
+}
+
+/// Mouse position in design units, for hit-testing scaled UI.
+pub fn ui_mouse() -> Vec2 {
+    let m: Vec2 = mouse_position().into();
+    m / ui_scale()
+}
+
+/// True when the layout is narrow enough to need the phone layout.
+pub fn compact() -> bool {
+    COMPACT.load(Ordering::Relaxed)
+}
+
+/// Scopes the scaled UI camera to one draw call, restoring the default
+/// camera on drop (including early returns).
+struct UiCamera;
+
+impl UiCamera {
+    fn new() -> Self {
+        if (ui_scale() - 1.0).abs() > 0.01 {
+            let size = ui_size();
+            // Camera2D is y-up; flip its vertical zoom so design-space
+            // coordinates keep the screen's y-down orientation.
+            let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, size.x, size.y));
+            cam.zoom.y = -cam.zoom.y;
+            set_camera(&cam);
+        }
+        UiCamera
+    }
+}
+
+impl Drop for UiCamera {
+    fn drop(&mut self) {
+        if (ui_scale() - 1.0).abs() > 0.01 {
+            set_default_camera();
+        }
+    }
+}
+
+/// Largest text size (down to `min`) at which `text` fits `max_w`.
+fn fit_text_size(text: &str, max_w: f32, size: f32, min: f32) -> f32 {
+    let mut s = size;
+    while s > min && measure_text(text, None, s as u16, 1.0).width > max_w {
+        s -= 1.0;
+    }
+    s
+}
+
+/// Greedy word wrap at the given text size.
+fn wrap_text(text: &str, max_w: f32, size: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && measure_text(&candidate, None, size as u16, 1.0).width > max_w {
+            lines.push(line);
+            line = word.to_string();
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Centred, word-wrapped text. Returns the y just below the last line.
+fn center_wrapped(
+    text: &str,
+    cx: f32,
+    y: f32,
+    max_w: f32,
+    size: f32,
+    line_h: f32,
+    color: Color,
+) -> f32 {
+    let mut yy = y;
+    for line in wrap_text(text, max_w, size) {
+        center_text(&line, cx, yy, size, color);
+        yy += line_h;
+    }
+    yy
 }
 
 fn center_text(text: &str, cx: f32, y: f32, size: f32, color: Color) {
@@ -225,6 +386,25 @@ fn draw_btn(
     } else {
         Color::new(0.5, 0.45, 0.38, 1.0)
     };
+    if compact() {
+        // Phones: no hotkey, a fitted title and a small cost line.
+        let ts = fit_text_size(title, r.w - 8.0, 12.0, 8.0);
+        center_text(title, r.x + r.w / 2.0, r.y + 18.0, ts, fg);
+        if !cost.iter().all(|c| *c == 0) {
+            center_text(
+                &cost_text(cost),
+                r.x + r.w / 2.0,
+                r.y + r.h - 5.0,
+                9.0,
+                if enabled {
+                    Color::new(0.78, 0.74, 0.62, 1.0)
+                } else {
+                    Color::new(0.6, 0.3, 0.25, 1.0)
+                },
+            );
+        }
+        return hover && clicked && enabled;
+    }
     let s = hud_scale();
     center_text(title, r.x + r.w / 2.0, r.y + 22.0 * s, 15.0 * s, fg);
     draw_text(
@@ -268,6 +448,43 @@ fn why_cannot(p: &Player, cost: &[u32; 4], pop_blocked: bool) -> String {
     } else {
         format!("Need {}", parts.join(" and "))
     }
+}
+
+thread_local! {
+    /// Left-button press bookkeeping for UI clicks: (press position, drag flag).
+    static POINTER: std::cell::Cell<(Option<Vec2>, bool)> = const { std::cell::Cell::new((None, false)) };
+}
+
+/// Call once per frame before drawing UI: remembers where the left button
+/// went down and whether the pointer then moved (a map drag must never end as
+/// a button click on the HUD underneath the finger).
+pub fn tick_pointer() {
+    let m: Vec2 = mouse_position().into();
+    POINTER.with(|c| {
+        let (start, dragged) = c.get();
+        if is_mouse_button_pressed(MouseButton::Left) {
+            c.set((Some(m), false));
+        } else if is_mouse_button_down(MouseButton::Left) {
+            if let Some(s) = start {
+                if !dragged && s.distance(m) > 10.0 {
+                    c.set((Some(s), true));
+                }
+            }
+        }
+    });
+}
+
+/// A left-button release that was a tap on UI: the press started within
+/// 12 px of where it was released and never became a drag.
+fn ui_clicked() -> bool {
+    if !is_mouse_button_released(MouseButton::Left) {
+        return false;
+    }
+    let m: Vec2 = mouse_position().into();
+    POINTER.with(|c| {
+        let (start, dragged) = c.get();
+        start.map_or(false, |s| !dragged && s.distance(m) <= 12.0)
+    })
 }
 
 /// Training button: on a refused click it explains what is missing.
@@ -323,14 +540,21 @@ fn build_btn(
 // ---------------------------------------------------------------------------
 
 pub fn draw_ui(g: &Game, cam: &IsoCamera) -> Vec<UiAction> {
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
+    let _ui = UiCamera::new();
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
     let mut actions = Vec::new();
 
     draw_top_bar(g, mouse, clicked, &mut actions);
     draw_objective(g);
     draw_notices(g);
     draw_bottom_panel(g, cam, mouse, clicked, &mut actions);
+    if compact() {
+        let mr = phone_minimap_rect();
+        if let Some(pos) = draw_minimap(g, cam, mr, mouse, clicked) {
+            actions.push(UiAction::JumpCamera(pos));
+        }
+    }
 
     actions
 }
@@ -338,9 +562,9 @@ pub fn draw_ui(g: &Game, cam: &IsoCamera) -> Vec<UiAction> {
 fn draw_objective(g: &Game) {
     let Some(idx) = g.level_id else { return };
     let Some(level) = LEVELS.get(idx) else { return };
-    let w = screen_width();
+    let w = ui_size().x;
     let s = hud_scale();
-    let h = 26.0 * s;
+    let h = objective_h();
     let y0 = top_bar_h();
     draw_rectangle(0.0, y0, w, h, Color::new(0.05, 0.05, 0.03, 0.62));
     draw_line(
@@ -351,23 +575,27 @@ fn draw_objective(g: &Game) {
         1.0,
         Color::new(0.35, 0.29, 0.15, 0.8),
     );
-    hud_text(
-        &format!("{}  •  {}", level.name, g.objective_text()),
-        14.0 * s,
-        y0 + 18.0 * s,
-        15.0,
-        parchment(),
-    );
+    let text = format!("{}  /  {}", level.name, g.objective_text());
+    if compact() {
+        let size = fit_text_size(&text, w - 16.0, 12.0, 7.5);
+        draw_text(&text, 8.0, y0 + 16.0, size, parchment());
+    } else {
+        hud_text(&text, 14.0 * s, y0 + 18.0 * s, 15.0, parchment());
+    }
 }
 
 fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction>) {
-    let w = screen_width();
+    let w = ui_size().x;
     let s = hud_scale();
     let bar = top_bar_h();
     draw_rectangle(0.0, 0.0, w, bar, Color::new(0.10, 0.08, 0.05, 0.97));
     draw_line(0.0, bar, w, bar, 2.0, Color::new(0.45, 0.36, 0.18, 1.0));
 
     let p = &g.players[g.player as usize];
+    if compact() {
+        draw_top_bar_compact(g, p, w, mouse, clicked, actions);
+        return;
+    }
     let mut x = 14.0 * s;
     for res in Res::ALL {
         res_icon(res, vec2(x + 7.0 * s, 19.0 * s), 6.0 * s);
@@ -443,7 +671,136 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
     );
 }
 
+/// Two-row top bar for narrow screens: resources on top, camera controls
+/// (speed, menu, pause) below, with buttons big enough to tap.
+fn draw_top_bar_compact(
+    g: &Game,
+    p: &Player,
+    w: f32,
+    mouse: Vec2,
+    clicked: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    // Row 1: resources on the left; population and age right-aligned.
+    let mut x = 6.0;
+    for res in Res::ALL {
+        res_icon(res, vec2(x + 4.5, 14.0), 4.5);
+        let amt = p.amount(res).to_string();
+        draw_text(&amt, x + 12.0, 19.0, 13.0, parchment());
+        let tw = measure_text(&amt, None, 13, 1.0).width;
+        x += 12.0 + tw + 7.0;
+    }
+    let age = p.age.name().replace(" Age", "");
+    let pop = format!(
+        "Pop {}/{}",
+        g.population(g.player),
+        g.pop_cap(g.player)
+    );
+    let age_w = measure_text(&age, None, 11, 1.0).width;
+    let pop_w = measure_text(&pop, None, 11, 1.0).width;
+    let age_x = w - 6.0 - age_w;
+    let pop_x = age_x - 8.0 - pop_w;
+    if pop_x > x + 2.0 {
+        draw_text(&pop, pop_x, 19.0, 11.0, parchment());
+        draw_text(&age, age_x, 19.0, 11.0, gold());
+    } else if w - 6.0 - pop_w > x + 2.0 {
+        draw_text(&pop, w - 6.0 - pop_w, 19.0, 11.0, parchment());
+    }
+
+    // Row 2: clock, zoom and speed on the left; pause and menu on the right.
+    let by = 31.0;
+    let bh = 29.0;
+    let clock = g.clock();
+    draw_text(
+        &clock,
+        8.0,
+        by + 19.0,
+        13.0,
+        Color::new(0.75, 0.72, 0.62, 1.0),
+    );
+    let cw = measure_text(&clock, None, 13, 1.0).width;
+    let mut x = (8.0 + cw + 5.0).max(44.0);
+    if small_btn_sized(
+        Rect::new(x, by, 28.0, bh),
+        "-",
+        false,
+        mouse,
+        clicked,
+        16.0,
+    ) {
+        actions.push(UiAction::Zoom(1.0 / 1.25));
+    }
+    x += 30.0;
+    if small_btn_sized(
+        Rect::new(x, by, 28.0, bh),
+        "+",
+        false,
+        mouse,
+        clicked,
+        16.0,
+    ) {
+        actions.push(UiAction::Zoom(1.25));
+    }
+    x += 32.0;
+    let next = if g.speed < 1.5 {
+        2.0
+    } else if g.speed < 2.5 {
+        3.0
+    } else {
+        1.0
+    };
+    if small_btn_sized(
+        Rect::new(x, by, 34.0, bh),
+        &format!("{:.0}x", g.speed),
+        false,
+        mouse,
+        clicked,
+        12.0,
+    ) {
+        actions.push(UiAction::Speed(next));
+    }
+
+    let bw = 34.0;
+    let pause_rect = Rect::new(w - 8.0 - bw, by, bw, bh);
+    if small_btn_sized(
+        pause_rect,
+        if g.paused { ">" } else { "||" },
+        g.paused,
+        mouse,
+        clicked,
+        12.0,
+    ) {
+        actions.push(UiAction::Pause);
+    }
+    let menu_rect = Rect::new(pause_rect.x - 4.0 - bw, by, bw, bh);
+    if small_btn_sized(menu_rect, "", false, mouse, clicked, 12.0) {
+        actions.push(UiAction::Menu);
+    }
+    for k in 0..3 {
+        let ly = menu_rect.y + 9.0 + k as f32 * 5.5;
+        draw_line(
+            menu_rect.x + 10.0,
+            ly,
+            menu_rect.x + menu_rect.w - 10.0,
+            ly,
+            1.5,
+            parchment(),
+        );
+    }
+}
+
 fn small_btn(r: Rect, label: &str, active: bool, mouse: Vec2, clicked: bool) -> bool {
+    small_btn_sized(r, label, active, mouse, clicked, 14.0 * hud_scale())
+}
+
+fn small_btn_sized(
+    r: Rect,
+    label: &str,
+    active: bool,
+    mouse: Vec2,
+    clicked: bool,
+    size: f32,
+) -> bool {
     let hover = contains(r, mouse);
     let bg = if active {
         Color::new(0.40, 0.32, 0.14, 1.0)
@@ -454,12 +811,11 @@ fn small_btn(r: Rect, label: &str, active: bool, mouse: Vec2, clicked: bool) -> 
     };
     draw_rectangle(r.x, r.y, r.w, r.h, bg);
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.45, 0.38, 0.22, 1.0));
-    let s = hud_scale();
     center_text(
         label,
         r.x + r.w / 2.0,
-        r.y + 16.0 * s,
-        14.0 * s,
+        r.y + r.h / 2.0 + size * 0.35,
+        size,
         parchment(),
     );
     hover && clicked
@@ -468,7 +824,9 @@ fn small_btn(r: Rect, label: &str, active: bool, mouse: Vec2, clicked: bool) -> 
 fn draw_notices(g: &Game) {
     let s = hud_scale();
     let mut y = top_bar_h()
-        + if g.level_id.is_some() {
+        + if compact() {
+            if g.level_id.is_some() { objective_h() + 12.0 } else { 8.0 }
+        } else if g.level_id.is_some() {
             46.0 * s
         } else {
             20.0 * s
@@ -476,7 +834,7 @@ fn draw_notices(g: &Game) {
     for n in g.notices.iter().rev() {
         let a = (n.ttl / 0.6).min(1.0);
         let w = measure_text(&n.text, None, (16.0 * s) as u16, 1.0).width + 24.0 * s;
-        let cx = screen_width() / 2.0;
+        let cx = ui_size().x / 2.0;
         draw_rectangle(
             cx - w / 2.0,
             y - 15.0 * s,
@@ -496,22 +854,33 @@ fn draw_bottom_panel(
     clicked: bool,
     actions: &mut Vec<UiAction>,
 ) {
-    let w = screen_width();
-    let h = screen_height();
+    let w = ui_size().x;
+    let h = ui_size().y;
     let s = hud_scale();
+    let phone = compact();
     let y0 = h - bottom_h();
     draw_rectangle(0.0, y0, w, bottom_h(), panel());
     draw_line(0.0, y0, w, y0, 2.0, Color::new(0.45, 0.36, 0.18, 1.0));
 
-    draw_selection_info(g, vec2(14.0 * s, y0 + 10.0 * s));
+    if phone {
+        draw_selection_info_compact(g, vec2(10.0, y0 + 4.0), w);
+    } else {
+        draw_selection_info(g, vec2(14.0 * s, y0 + 10.0 * s));
+    }
 
-    // Commands.
-    let mut bx = 14.0 * s;
-    let by = y0 + 78.0 * s;
-    let bw = 84.0 * s;
-    let bh = 52.0 * s;
-    let gap = 6.0 * s;
+    // Commands. On phones the buttons form a tight 5-column grid that holds
+    // the largest command panel (villager builds) in two rows.
+    let (bw, bh, gap, x0_btn, max_x, by0) = if phone {
+        let gap = 4.0;
+        let bw = (w - 16.0 - gap * 4.0) / 5.0;
+        (bw, 38.0, gap, 8.0, w - 8.0 + 0.01, y0 + 46.0)
+    } else {
+        (84.0 * s, 52.0 * s, 6.0 * s, 12.0, w, y0 + 78.0 * s)
+    };
+    let mut bx = x0_btn;
+    let mut by = by0;
     let p = &g.players[g.player as usize];
+    let mut next = || next_rect(&mut bx, &mut by, bw, bh, gap, x0_btn, max_x);
 
     if let Some(primary) = g.primary_selected() {
         if primary.owner == Some(g.player) {
@@ -528,69 +897,34 @@ fn draw_bottom_panel(
                         (Kind::Gate, "B"),
                         (Kind::Temple, "V"),
                     ] {
-                        build_btn(
-                            actions,
-                            p,
-                            kind,
-                            hot,
-                            Rect::new(bx, by, bw, bh),
-                            mouse,
-                            clicked,
-                        );
-                        bx += bw + gap;
+                        build_btn(actions, p, kind, hot, next(), mouse, clicked);
                     }
-                    if draw_btn(
-                        Rect::new(bx, by, bw, bh),
-                        "Stop",
-                        "X",
-                        &[0; 4],
-                        true,
-                        mouse,
-                        clicked,
-                    ) {
+                    if draw_btn(next(), "Stop", "X", &[0; 4], true, mouse, clicked) {
                         actions.push(UiAction::Stop);
                     }
                 }
                 Kind::TownCenter => {
-                    train_btn(
-                        actions,
-                        g,
-                        p,
-                        Kind::Villager,
-                        "Q",
-                        Rect::new(bx, by, bw, bh),
-                        mouse,
-                        clicked,
-                    );
-                    bx += bw + gap;
-                    if let Some((cost, next)) = p.next_age() {
-                        let label = next.name().replace(" Age", "");
+                    train_btn(actions, g, p, Kind::Villager, "Q", next(), mouse, clicked);
+                    if let Some((cost, next_age)) = p.next_age() {
+                        let label = next_age.name().replace(" Age", "");
                         let enabled = p.can_afford(&cost) && p.age_target.is_none();
-                        if draw_btn(
-                            Rect::new(bx, by, bw, bh),
-                            &label,
-                            "F",
-                            &cost,
-                            enabled,
-                            mouse,
-                            clicked,
-                        ) {
+                        let r = next();
+                        if draw_btn(r, &label, "F", &cost, enabled, mouse, clicked) {
                             actions.push(UiAction::AdvanceAge);
-                        } else if !enabled && contains(Rect::new(bx, by, bw, bh), mouse) && clicked
-                        {
+                        } else if !enabled && contains(r, mouse) && clicked {
                             let why = if p.age_target.is_some() {
                                 "Already advancing to the next age".to_string()
                             } else {
                                 format!(
                                     "Cannot advance to the {}: {}",
-                                    next.name(),
+                                    next_age.name(),
                                     why_cannot(p, &cost, false)
                                 )
                             };
                             actions.push(UiAction::Notify(why));
                         }
                     } else {
-                        let r = Rect::new(bx, by, bw, bh);
+                        let r = next();
                         draw_btn(r, "Max Age", "F", &[0; 4], false, mouse, clicked);
                         if contains(r, mouse) && clicked {
                             actions.push(UiAction::Notify(
@@ -598,7 +932,6 @@ fn draw_bottom_panel(
                             ));
                         }
                     }
-                    bx += bw + gap;
                 }
                 Kind::Barracks => {
                     for (kind, hot) in [
@@ -611,73 +944,57 @@ fn draw_bottom_panel(
                         (Kind::BatteringRam, "U"),
                         (Kind::Catapult, "I"),
                     ] {
-                        train_btn(
-                            actions,
-                            g,
-                            p,
-                            kind,
-                            hot,
-                            Rect::new(bx, by, bw, bh),
-                            mouse,
-                            clicked,
-                        );
-                        bx += bw + gap;
+                        train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
                     }
                 }
                 Kind::Dock => {
-                    for (kind, hot) in [(Kind::FishingBoat, "Q"), (Kind::WarShip, "W")] {
-                        train_btn(
-                            actions,
-                            g,
-                            p,
-                            kind,
-                            hot,
-                            Rect::new(bx, by, bw, bh),
-                            mouse,
-                            clicked,
-                        );
-                        bx += bw + gap;
+                    for (kind, hot) in [
+                        (Kind::FishingBoat, "Q"),
+                        (Kind::WarShip, "W"),
+                        (Kind::TransportShip, "E"),
+                        (Kind::Galleon, "R"),
+                    ] {
+                        train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
                     }
                 }
                 Kind::Temple => {
-                    train_btn(
-                        actions,
-                        g,
-                        p,
-                        Kind::Preacher,
-                        "Q",
-                        Rect::new(bx, by, bw, bh),
-                        mouse,
-                        clicked,
-                    );
-                    bx += bw + gap;
+                    train_btn(actions, g, p, Kind::Preacher, "Q", next(), mouse, clicked);
                 }
                 _ => {}
             }
             if primary.kind.is_unit() && primary.kind != Kind::Villager {
-                if draw_btn(
-                    Rect::new(bx, by, bw, bh),
-                    "Stop",
-                    "X",
-                    &[0; 4],
-                    true,
-                    mouse,
-                    clicked,
-                ) {
+                if draw_btn(next(), "Stop", "X", &[0; 4], true, mouse, clicked) {
                     actions.push(UiAction::Stop);
                 }
             }
         }
+    } else if phone {
+        let mut y = by + 12.0;
+        for l in [
+            "Tap to select  /  drag to box-select  /  double-tap to command",
+            "Two-finger drag pans  /  pinch or - + zooms",
+        ] {
+            y = center_wrapped(
+                l,
+                w / 2.0,
+                y,
+                w - 24.0,
+                11.0,
+                15.0,
+                Color::new(0.68, 0.65, 0.55, 1.0),
+            );
+            y += 4.0;
+        }
     } else {
         hud_text(
-            "Left-click to select  •  Drag to box-select  •  Right-click to command",
+            "Left-click to select  /  Drag to box-select  /  Right-click to command",
             16.0 * s,
             by + 22.0 * s,
             17.0,
             Color::new(0.76, 0.72, 0.62, 1.0),
         );
         hud_text(
-            "WASD / edge / space-drag pan  •  Wheel to zoom  •  H Town Center  •  . idle villager  •  P pause  •  F1 help",
+            "WASD / edge / space-drag pan  /  Wheel to zoom  /  H Town Center  /  . idle villager  /  P pause  /  F1 help",
             16.0 * s,
             by + 46.0 * s,
             15.0,
@@ -685,15 +1002,41 @@ fn draw_bottom_panel(
         );
     }
 
-    // Minimap.
-    let mm = 150.0f32.min(bottom_h() - 18.0);
-    let mmr = Rect::new(w - 14.0 - mm, y0 + (bottom_h() - mm) / 2.0, mm, mm);
-    if let Some(pos) = draw_minimap(g, cam, mmr, mouse, clicked) {
-        actions.push(UiAction::JumpCamera(pos));
+    // Minimap (desktop/tablet; phones draw a floating one in draw_ui).
+    if !phone {
+        let mm = 150.0f32.min(bottom_h() - 18.0);
+        let mmr = Rect::new(w - 12.0 - mm, y0 + (bottom_h() - mm) / 2.0, mm, mm);
+        if let Some(pos) = draw_minimap(g, cam, mmr, mouse, clicked) {
+            actions.push(UiAction::JumpCamera(pos));
+        }
     }
 }
 
+/// Place the next command button, wrapping to a new row when the current one
+/// is full. Returns the button's rect.
+fn next_rect(
+    bx: &mut f32,
+    by: &mut f32,
+    bw: f32,
+    bh: f32,
+    gap: f32,
+    x0: f32,
+    max_x: f32,
+) -> Rect {
+    if *bx + bw > max_x && *bx > x0 + 1.0 {
+        *bx = x0;
+        *by += bh + gap;
+    }
+    let r = Rect::new(*bx, *by, bw, bh);
+    *bx += bw + gap;
+    r
+}
+
 fn draw_selection_info(g: &Game, pos: Vec2) {
+    if compact() {
+        draw_selection_info_compact(g, pos, ui_size().x);
+        return;
+    }
     let s = hud_scale();
     let sel = g.selected_entities();
     if sel.is_empty() {
@@ -782,6 +1125,19 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                 );
             }
         }
+        if first.kind.is_transport() {
+            hud_text(
+                &format!(
+                    "Aboard {}/{}  /  right-click soldiers to board, land to unload",
+                    first.passengers.len(),
+                    stats(first.kind).capacity
+                ),
+                pos.x + 258.0 * s,
+                pos.y + 38.0 * s,
+                13.0,
+                Color::new(0.8, 0.78, 0.68, 1.0),
+            );
+        }
         if first.owner == Some(g.player) && first.is_repairable() && first.hp < first.max_hp {
             hud_text(
                 "Right-click with villagers to repair",
@@ -825,12 +1181,106 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
         );
         draw_rectangle(pos.x, pos.y + 44.0 * s, 190.0 * s * f, 6.0 * s, gold());
         hud_text(
-            &format!("Advancing to {}…", target.name()),
+            &format!("Advancing to {}...", target.name()),
             pos.x + 198.0 * s,
             pos.y + 51.0 * s,
             13.0,
             gold(),
         );
+    }
+}
+
+/// Condensed selection line for the phone HUD: name, health and queue on a
+/// single row so the command buttons below stay reachable.
+fn draw_selection_info_compact(g: &Game, pos: Vec2, w: f32) {
+    let sel = g.selected_entities();
+    if sel.is_empty() {
+        draw_text("Nothing selected", pos.x, pos.y + 15.0, 13.0, parchment());
+        return;
+    }
+    let first = sel[0];
+    let nq = first.queue.len();
+    let qw = if nq > 0 { nq as f32 * 17.0 - 3.0 } else { 0.0 };
+    let qx = (w - 10.0 - qw).max(pos.x + 80.0);
+
+    let name = if sel.len() > 1 {
+        format!("{} x{}", stats(first.kind).name, sel.len())
+    } else {
+        stats(first.kind).name.to_string()
+    };
+    let max_name_w = if first.kind.is_resource() {
+        w - pos.x * 2.0 - 64.0
+    } else {
+        (qx - pos.x - 8.0).max(40.0)
+    };
+    let name_size = fit_text_size(&name, max_name_w, 13.0, 8.0);
+    draw_text(&name, pos.x, pos.y + 14.0, name_size, parchment());
+
+    if first.kind.is_resource() {
+        let left = format!("{} left", first.amount);
+        let lw = measure_text(&left, None, 11, 1.0).width;
+        draw_text(
+            &left,
+            w - 10.0 - lw,
+            pos.y + 14.0,
+            11.0,
+            Color::new(0.8, 0.78, 0.66, 1.0),
+        );
+        return;
+    }
+
+    let f = first.hp_frac();
+    draw_rectangle(
+        pos.x,
+        pos.y + 20.0,
+        84.0,
+        7.0,
+        Color::new(0.05, 0.04, 0.03, 1.0),
+    );
+    draw_rectangle(
+        pos.x,
+        pos.y + 20.0,
+        84.0 * f,
+        7.0,
+        if f > 0.6 {
+            Color::new(0.35, 0.75, 0.32, 1.0)
+        } else if f > 0.3 {
+            Color::new(0.9, 0.7, 0.25, 1.0)
+        } else {
+            Color::new(0.85, 0.25, 0.2, 1.0)
+        },
+    );
+    draw_text(
+        &format!("{:.0}/{:.0}", first.hp, first.max_hp),
+        pos.x + 89.0,
+        pos.y + 27.0,
+        10.0,
+        Color::new(0.8, 0.78, 0.68, 1.0),
+    );
+
+    // Production queue to the right of the health bar.
+    for (i, q) in first.queue.iter().enumerate() {
+        let r = Rect::new(qx + i as f32 * 17.0, pos.y + 5.0, 14.0, 14.0);
+        draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.12, 0.10, 0.07, 1.0));
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.5, 0.4, 0.2, 1.0));
+        let prog = 1.0 - (q.remaining / q.total).clamp(0.0, 1.0);
+        draw_rectangle(r.x, r.y + r.h - 3.0, r.w * prog, 3.0, gold());
+    }
+
+    let p = &g.players[g.player as usize];
+    if let Some(target) = p.age_target {
+        let f = (p.age_elapsed / p.age_total).clamp(0.0, 1.0);
+        draw_rectangle(
+            pos.x,
+            pos.y + 31.0,
+            84.0,
+            4.0,
+            Color::new(0.05, 0.04, 0.03, 1.0),
+        );
+        draw_rectangle(pos.x, pos.y + 31.0, 84.0 * f, 4.0, gold());
+        let label = format!("-> {}", target.name());
+        let size = fit_text_size(&label, w - pos.x - 89.0 - 10.0, 10.0, 7.0);
+        draw_text(&label, pos.x + 89.0, pos.y + 36.0, size, gold());
     }
 }
 
@@ -939,9 +1389,64 @@ fn gray() -> Color {
 // ---------------------------------------------------------------------------
 
 pub fn draw_menu() -> MenuChoice {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
     menu_background(w, h);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
+    let mut choice = MenuChoice::None;
+
+    if compact() {
+        let mw = w - 24.0;
+        let title = fit_text_size("AGE OF RUST", mw, 64.0, 22.0);
+        center_text("AGE OF RUST", w / 2.0, h * 0.12, title, gold());
+        let mut y = center_wrapped(
+            "A real-time strategy homage to Age of Empires, written in Rust",
+            w / 2.0,
+            h * 0.12 + title * 0.55,
+            mw,
+            13.0,
+            17.0,
+            parchment(),
+        );
+        y += 18.0;
+        let bw = (w - 80.0).min(300.0);
+        let bh = 46.0;
+        for (label, c) in [
+            ("CAMPAIGN", MenuChoice::Campaign),
+            ("SKIRMISH", MenuChoice::Skirmish),
+            ("LOAD GAME", MenuChoice::LoadGame),
+            ("SETTINGS", MenuChoice::Settings),
+        ] {
+            if big_button(Rect::new((w - bw) / 2.0, y, bw, bh), label, mouse, clicked) {
+                choice = c;
+            }
+            y += bh + 10.0;
+        }
+        if h - y > 60.0 {
+            y += 6.0;
+            for l in [
+                "Tap to select  /  drag to box-select  /  double-tap to command",
+                "Two-finger drag pans the map  /  pinch to zoom",
+                "The top-bar menu has save, load, stats and settings",
+            ] {
+                y = center_wrapped(
+                    l,
+                    w / 2.0,
+                    y,
+                    mw,
+                    11.0,
+                    14.0,
+                    Color::new(0.62, 0.60, 0.50, 1.0),
+                );
+            }
+        }
+        if is_key_pressed(KeyCode::Enter) {
+            choice = MenuChoice::Campaign;
+        }
+        return choice;
+    }
 
     center_text("AGE OF RUST", w / 2.0, h * 0.28, 86.0, gold());
     center_text(
@@ -952,13 +1457,10 @@ pub fn draw_menu() -> MenuChoice {
         parchment(),
     );
 
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
-    let mut choice = MenuChoice::None;
-
     let campaign = Rect::new(w / 2.0 - 130.0, h * 0.42, 260.0, 56.0);
     let skirmish = Rect::new(w / 2.0 - 130.0, h * 0.42 + 74.0, 260.0, 56.0);
     let load = Rect::new(w / 2.0 - 130.0, h * 0.42 + 148.0, 260.0, 56.0);
+    let settings = Rect::new(w / 2.0 - 130.0, h * 0.42 + 222.0, 260.0, 56.0);
     if big_button(campaign, "CAMPAIGN", mouse, clicked) {
         choice = MenuChoice::Campaign;
     }
@@ -968,27 +1470,30 @@ pub fn draw_menu() -> MenuChoice {
     if big_button(load, "LOAD GAME", mouse, clicked) {
         choice = MenuChoice::LoadGame;
     }
+    if big_button(settings, "SETTINGS", mouse, clicked) {
+        choice = MenuChoice::Settings;
+    }
     center_text(
         &format!(
-            "{} campaign levels  •  skirmish on a random map  •  saved games",
+            "{} campaign levels  /  skirmish on a random map  /  saved games",
             LEVELS.len()
         ),
         w / 2.0,
-        h * 0.42 + 232.0,
+        h * 0.42 + 306.0,
         16.0,
         Color::new(0.7, 0.67, 0.56, 1.0),
     );
 
     let lines = [
-        "Left-click select  •  drag box-select  •  right-click move / gather / attack",
-        "WASD / edge / space-drag pan  •  mouse wheel zoom  •  H Town Center  •  . idle villager",
-        "P pause  •  M mute  •  F5 / F9 save & load  •  F1 controls",
+        "Left-click select  /  drag box-select  /  right-click move / gather / attack",
+        "WASD / edge / space-drag pan  /  mouse wheel zoom  /  H Town Center  /  . idle villager",
+        "P pause  /  M mute  /  F5 / F9 save & load  /  F1 controls",
     ];
     for (i, l) in lines.iter().enumerate() {
         center_text(
             l,
             w / 2.0,
-            h * 0.74 + i as f32 * 24.0,
+            h * 0.82 + i as f32 * 24.0,
             15.0,
             Color::new(0.62, 0.60, 0.50, 1.0),
         );
@@ -996,6 +1501,99 @@ pub fn draw_menu() -> MenuChoice {
 
     if is_key_pressed(KeyCode::Enter) {
         choice = MenuChoice::Campaign;
+    }
+    choice
+}
+
+/// Settings page reached from the main menu. Returns a toggle when the
+/// player clicks a sound option.
+pub fn draw_settings(sound_on: bool, music_on: bool) -> SettingsChoice {
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
+    menu_background(w, h);
+
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
+    let mut choice = SettingsChoice::None;
+
+    if compact() {
+        let mw = w - 24.0;
+        let title = fit_text_size("SETTINGS", mw, 46.0, 20.0);
+        center_text("SETTINGS", w / 2.0, h * 0.16, title, gold());
+        let mut y = center_wrapped(
+            "Turn audio on or off. M toggles everything while playing.",
+            w / 2.0,
+            h * 0.16 + 22.0,
+            mw,
+            13.0,
+            17.0,
+            parchment(),
+        );
+        y += 18.0;
+        let bw = (w - 40.0).min(300.0);
+        let bh = 46.0;
+        let bx = (w - bw) / 2.0;
+        if big_button(
+            Rect::new(bx, y, bw, bh),
+            &format!("SOUND EFFECTS: {}", if sound_on { "ON" } else { "OFF" }),
+            mouse,
+            clicked,
+        ) {
+            choice = SettingsChoice::ToggleSound;
+        }
+        y += bh + 10.0;
+        if big_button(
+            Rect::new(bx, y, bw, bh),
+            &format!("MUSIC: {}", if music_on { "ON" } else { "OFF" }),
+            mouse,
+            clicked,
+        ) {
+            choice = SettingsChoice::ToggleMusic;
+        }
+        y += bh + 16.0;
+        if big_button(Rect::new(bx, y, bw, bh), "BACK", mouse, clicked)
+            || is_key_pressed(KeyCode::Escape)
+            || is_key_pressed(KeyCode::Backspace)
+        {
+            choice = SettingsChoice::Back;
+        }
+        return choice;
+    }
+
+    center_text("SETTINGS", w / 2.0, h * 0.24, 64.0, gold());
+    center_text(
+        "Turn audio on or off. M toggles everything while playing.",
+        w / 2.0,
+        h * 0.24 + 38.0,
+        20.0,
+        parchment(),
+    );
+
+    let sound = Rect::new(w / 2.0 - 180.0, h * 0.42, 360.0, 56.0);
+    let music = Rect::new(w / 2.0 - 180.0, h * 0.42 + 74.0, 360.0, 56.0);
+    let back = Rect::new(w / 2.0 - 130.0, h * 0.42 + 170.0, 260.0, 56.0);
+    if big_button(
+        sound,
+        &format!("SOUND EFFECTS: {}", if sound_on { "ON" } else { "OFF" }),
+        mouse,
+        clicked,
+    ) {
+        choice = SettingsChoice::ToggleSound;
+    }
+    if big_button(
+        music,
+        &format!("MUSIC: {}", if music_on { "ON" } else { "OFF" }),
+        mouse,
+        clicked,
+    ) {
+        choice = SettingsChoice::ToggleMusic;
+    }
+    if big_button(back, "BACK", mouse, clicked)
+        || is_key_pressed(KeyCode::Escape)
+        || is_key_pressed(KeyCode::Backspace)
+    {
+        choice = SettingsChoice::Back;
     }
     choice
 }
@@ -1032,7 +1630,14 @@ fn big_button(r: Rect, label: &str, mouse: Vec2, clicked: bool) -> bool {
         },
     );
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, gold());
-    center_text(label, r.x + r.w / 2.0, r.y + 38.0, 28.0, parchment());
+    let size = fit_text_size(label, r.w - 16.0, 28.0, 10.0);
+    center_text(
+        label,
+        r.x + r.w / 2.0,
+        r.y + r.h / 2.0 + size * 0.35,
+        size,
+        parchment(),
+    );
     hover && clicked
 }
 
@@ -1050,36 +1655,45 @@ fn small_text_button(r: Rect, label: &str, mouse: Vec2, clicked: bool) -> bool {
         },
     );
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.5, Color::new(0.5, 0.42, 0.22, 1.0));
+    let size = fit_text_size(label, r.w - 10.0, 17.0, 8.0);
     center_text(
         label,
         r.x + r.w / 2.0,
-        r.y + r.h / 2.0 + 6.0,
-        17.0,
+        r.y + r.h / 2.0 + size * 0.35,
+        size,
         parchment(),
     );
     hover && clicked
 }
 
 pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
+    let phone = compact();
     menu_background(w, h);
-    center_text("CAMPAIGN", w / 2.0, h * 0.09, 46.0, gold());
+    center_text(
+        "CAMPAIGN",
+        w / 2.0,
+        h * 0.09,
+        fit_text_size("CAMPAIGN", w - 20.0, 46.0, 20.0),
+        gold(),
+    );
     center_text(
         "Choose a mission",
         w / 2.0,
-        h * 0.09 + 28.0,
+        h * 0.09 + 24.0,
         17.0,
         parchment(),
     );
 
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
 
-    let panel_w = (w - 120.0).min(880.0);
+    let panel_w = (w - if phone { 20.0 } else { 120.0 }).min(880.0);
     let x0 = (w - panel_w) / 2.0;
-    let top = h * 0.20;
-    let row_h = ((h * 0.66) / LEVELS.len() as f32).min(86.0);
+    let top = h * if phone { 0.16 } else { 0.20 };
+    let row_h = ((h - top - 52.0) / LEVELS.len() as f32).min(86.0);
 
     for (i, level) in LEVELS.iter().enumerate() {
         let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 10.0);
@@ -1115,39 +1729,23 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
             },
         );
 
+        let num_size = (r.h * 0.32).clamp(10.0, 24.0);
+        let name_size = (r.h * 0.27).clamp(10.0, 21.0);
+        let desc_size = (r.h * 0.19).clamp(8.0, 14.0);
+        let status_size = (r.h * 0.2).clamp(8.0, 15.0);
+
         center_text(
             &format!("{:02}", i + 1),
-            r.x + 32.0,
-            r.y + r.h / 2.0 + 8.0,
-            24.0,
+            r.x + num_size * 0.9,
+            r.y + r.h / 2.0 + num_size * 0.35,
+            num_size,
             if unlocked {
                 gold()
             } else {
                 Color::new(0.4, 0.38, 0.32, 1.0)
             },
         );
-        draw_text(
-            level.name,
-            r.x + 66.0,
-            r.y + 28.0,
-            21.0,
-            if unlocked {
-                parchment()
-            } else {
-                Color::new(0.45, 0.42, 0.36, 1.0)
-            },
-        );
-        draw_text(
-            level.desc,
-            r.x + 66.0,
-            r.y + 50.0,
-            14.0,
-            if unlocked {
-                Color::new(0.7, 0.67, 0.56, 1.0)
-            } else {
-                Color::new(0.4, 0.38, 0.33, 1.0)
-            },
-        );
+        let text_x = r.x + num_size * 2.2 + 8.0;
 
         let status = if done {
             "COMPLETED"
@@ -1156,16 +1754,42 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
         } else {
             "LOCKED"
         };
-        let sw = measure_text(status, None, 15, 1.0).width;
+        let sw = measure_text(status, None, status_size as u16, 1.0).width;
         draw_text(
             status,
-            r.x + r.w - 20.0 - sw,
-            r.y + r.h / 2.0 + 5.0,
-            15.0,
+            r.x + r.w - 10.0 - sw,
+            r.y + r.h / 2.0 + status_size * 0.35,
+            status_size,
             if done {
                 gold()
             } else if unlocked {
                 Color::new(0.6, 0.85, 0.5, 1.0)
+            } else {
+                Color::new(0.4, 0.38, 0.33, 1.0)
+            },
+        );
+
+        let max_text = (r.x + r.w - 10.0 - sw - 8.0 - text_x).max(40.0);
+        let name_size = fit_text_size(level.name, max_text, name_size, 7.0);
+        draw_text(
+            level.name,
+            text_x,
+            r.y + r.h * 0.42,
+            name_size,
+            if unlocked {
+                parchment()
+            } else {
+                Color::new(0.45, 0.42, 0.36, 1.0)
+            },
+        );
+        let desc_size = fit_text_size(level.desc, max_text, desc_size, 6.0);
+        draw_text(
+            level.desc,
+            text_x,
+            r.y + r.h * 0.8,
+            desc_size,
+            if unlocked {
+                Color::new(0.7, 0.67, 0.56, 1.0)
             } else {
                 Color::new(0.4, 0.38, 0.33, 1.0)
             },
@@ -1176,7 +1800,7 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
         }
     }
 
-    let back = Rect::new(x0, h - 52.0, 130.0, 34.0);
+    let back = Rect::new(x0, h - 42.0, 130.0, 32.0);
     if small_text_button(back, "< BACK", mouse, clicked) {
         return LevelChoice::Back;
     }
@@ -1187,23 +1811,45 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
 }
 
 pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
+    let phone = compact();
     menu_background(w, h);
-    center_text("SKIRMISH", w / 2.0, h * 0.09, 46.0, gold());
-    center_text("Choose a map", w / 2.0, h * 0.09 + 28.0, 17.0, parchment());
-    center_text(selected_diff.desc(), w / 2.0, h * 0.09 + 52.0, 15.0, gray());
+    let head = if phone { 32.0 } else { h * 0.07 };
+    center_text(
+        "SKIRMISH",
+        w / 2.0,
+        head,
+        fit_text_size("SKIRMISH", w - 20.0, 46.0, 20.0),
+        gold(),
+    );
+    center_text(
+        "Choose a map",
+        w / 2.0,
+        head + 22.0,
+        if phone { 14.0 } else { 17.0 },
+        parchment(),
+    );
+    center_text(
+        selected_diff.desc(),
+        w / 2.0,
+        head + 39.0,
+        fit_text_size(selected_diff.desc(), w - 20.0, if phone { 13.0 } else { 15.0 }, 8.0),
+        gray(),
+    );
 
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
 
-    let panel_w = (w - 120.0).min(880.0);
+    let panel_w = (w - if phone { 20.0 } else { 120.0 }).min(880.0);
     let x0 = (w - panel_w) / 2.0;
-    let top = h * 0.20;
-    let row_h = ((h * 0.66) / MapKind::ALL.len() as f32).min(96.0);
+    let top = if phone { 96.0 } else { h * 0.20 };
+    let controls_h = if phone { 140.0 } else { 128.0 };
+    let row_h = ((h - top - controls_h) / MapKind::ALL.len() as f32).min(96.0);
 
     for (i, kind) in MapKind::ALL.iter().enumerate() {
-        let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 10.0);
+        let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 8.0);
         let hover = contains(r, mouse);
         draw_rectangle(
             r.x,
@@ -1228,21 +1874,26 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
                 Color::new(0.42, 0.35, 0.20, 1.0)
             },
         );
-        draw_text(kind.name(), r.x + 26.0, r.y + 30.0, 22.0, parchment());
+        let name_size = (r.h * 0.3).clamp(10.0, 22.0);
+        let desc_size = (r.h * 0.2).clamp(8.0, 15.0);
+        let label = "SET SAIL >";
+        let label_size = (r.h * 0.2).clamp(8.0, 15.0);
+        let lw = measure_text(label, None, label_size as u16, 1.0).width;
+        let max_text = r.w - 52.0 - lw - 20.0;
+        draw_text(kind.name(), r.x + 14.0, r.y + r.h * 0.45, name_size, parchment());
+        let desc_size = fit_text_size(kind.desc(), max_text, desc_size, 6.0);
         draw_text(
             kind.desc(),
-            r.x + 26.0,
-            r.y + 56.0,
-            15.0,
+            r.x + 14.0,
+            r.y + r.h * 0.8,
+            desc_size,
             Color::new(0.7, 0.67, 0.56, 1.0),
         );
-        let label = "SET SAIL >";
-        let lw = measure_text(label, None, 15, 1.0).width;
         draw_text(
             label,
-            r.x + r.w - 20.0 - lw,
-            r.y + r.h / 2.0 + 5.0,
-            15.0,
+            r.x + r.w - 14.0 - lw,
+            r.y + r.h / 2.0 + label_size * 0.35,
+            label_size,
             Color::new(0.6, 0.85, 0.5, 1.0),
         );
         if hover && clicked {
@@ -1250,19 +1901,15 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
         }
     }
 
-    let back = Rect::new(x0, h - 52.0, 130.0, 34.0);
-    if small_text_button(back, "< BACK", mouse, clicked) {
-        return MapChoice::Back;
-    }
-
     // Opponent count picker.
-    center_text("Computer opponents", w / 2.0, h - 112.0, 14.0, gray());
+    let oy = if phone { h - 136.0 } else { h - 104.0 };
+    center_text("Computer opponents", w / 2.0, oy, 14.0, gray());
     let ow = 56.0;
     let oh = 28.0;
     let ogap = 8.0;
     let ox = (w - (ow * 3.0 + ogap * 2.0)) / 2.0;
     for k in 1..=3u32 {
-        let r = Rect::new(ox + (k - 1) as f32 * (ow + ogap), h - 104.0, ow, oh);
+        let r = Rect::new(ox + (k - 1) as f32 * (ow + ogap), oy + 8.0, ow, oh);
         let hover = contains(r, mouse);
         let sel = k == opponents;
         draw_rectangle(
@@ -1303,13 +1950,17 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
     }
 
     // Difficulty picker.
-    let dw = 108.0;
-    let dh = 34.0;
-    let dgap = 8.0;
     let n = Difficulty::ALL.len() as f32;
+    let dgap = 8.0;
+    let dw = if phone {
+        (w - 20.0 - dgap * (n - 1.0)) / n
+    } else {
+        108.0
+    };
+    let dh = 34.0;
     let dx = (w - (dw * n + dgap * (n - 1.0))) / 2.0;
     for (i, d) in Difficulty::ALL.iter().enumerate() {
-        let r = Rect::new(dx + i as f32 * (dw + dgap), h - 52.0, dw, dh);
+        let r = Rect::new(dx + i as f32 * (dw + dgap), h - 76.0, dw, dh);
         let hover = contains(r, mouse);
         let sel = *d == selected_diff;
         draw_rectangle(
@@ -1337,11 +1988,12 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
                 Color::new(0.45, 0.38, 0.22, 1.0)
             },
         );
+        let size = fit_text_size(d.name(), r.w - 8.0, 15.0, 8.0);
         center_text(
             d.name(),
             r.x + r.w / 2.0,
-            r.y + 22.0,
-            15.0,
+            r.y + r.h / 2.0 + size * 0.35,
+            size,
             if sel { gold() } else { parchment() },
         );
         if hover && clicked {
@@ -1349,6 +2001,14 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
         }
     }
 
+    let back = if phone {
+        Rect::new((w - 120.0) / 2.0, h - 38.0, 120.0, 30.0)
+    } else {
+        Rect::new(x0, h - 52.0, 130.0, 34.0)
+    };
+    if small_text_button(back, "< BACK", mouse, clicked) {
+        return MapChoice::Back;
+    }
     if is_key_pressed(KeyCode::Escape) {
         return MapChoice::Back;
     }
@@ -1356,26 +2016,33 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
 }
 
 pub fn draw_saves_menu(entries: &[SaveEntry]) -> SavesChoice {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
     menu_background(w, h);
-    center_text("SAVED GAMES", w / 2.0, h * 0.09, 46.0, gold());
+    center_text(
+        "SAVED GAMES",
+        w / 2.0,
+        h * 0.09,
+        fit_text_size("SAVED GAMES", w - 20.0, 46.0, 20.0),
+        gold(),
+    );
     center_text(
         "Choose a save to load",
         w / 2.0,
-        h * 0.09 + 28.0,
+        h * 0.09 + 24.0,
         17.0,
         parchment(),
     );
 
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
 
-    let panel_w = (w - 120.0).min(880.0);
+    let panel_w = (w - if compact() { 20.0 } else { 120.0 }).min(880.0);
     let x0 = (w - panel_w) / 2.0;
-    let top = h * 0.20;
+    let top = h * if compact() { 0.16 } else { 0.20 };
     let row_h = 72.0;
-    let max_rows = (((h - top - 80.0) / row_h) as usize).max(1);
+    let max_rows = (((h - top - if compact() { 64.0 } else { 80.0 }) / row_h) as usize).max(1);
 
     if entries.is_empty() {
         center_text("No saved games yet", w / 2.0, h * 0.36, 26.0, parchment());
@@ -1414,15 +2081,24 @@ pub fn draw_saves_menu(entries: &[SaveEntry]) -> SavesChoice {
                 Color::new(0.42, 0.35, 0.20, 1.0)
             },
         );
-        draw_text(&e.summary, r.x + 20.0, r.y + 26.0, 20.0, parchment());
-        draw_text(&e.detail, r.x + 20.0, r.y + 48.0, 14.0, gray());
         let label = "LOAD >";
-        let lw = measure_text(label, None, 15, 1.0).width;
+        let label_size = (r.h * 0.22).clamp(8.0, 15.0);
+        let lw = measure_text(label, None, label_size as u16, 1.0).width;
+        let summary_size = fit_text_size(&e.summary, r.w - 40.0 - lw, 20.0, 8.0);
+        draw_text(&e.summary, r.x + 12.0, r.y + r.h * 0.45, summary_size, parchment());
+        let detail_size = fit_text_size(&e.detail, r.w - 40.0, 14.0, 7.0);
+        draw_text(
+            &e.detail,
+            r.x + 12.0,
+            r.y + r.h * 0.78,
+            detail_size,
+            gray(),
+        );
         draw_text(
             label,
-            r.x + r.w - 20.0 - lw,
-            r.y + r.h / 2.0 + 5.0,
-            15.0,
+            r.x + r.w - 12.0 - lw,
+            r.y + r.h / 2.0 + label_size * 0.35,
+            label_size,
             Color::new(0.6, 0.85, 0.5, 1.0),
         );
         if hover && clicked {
@@ -1441,36 +2117,52 @@ pub fn draw_saves_menu(entries: &[SaveEntry]) -> SavesChoice {
 }
 
 pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
     draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.62));
     let (title, col) = match g.outcome {
         Some(Outcome::Victory) => ("VICTORY", gold()),
         Some(Outcome::Defeat) => ("DEFEAT", Color::new(0.9, 0.3, 0.25, 1.0)),
         None => return OutcomeChoice::None,
     };
-    center_text(title, w / 2.0, h * 0.34, 80.0, col);
+    let phone = compact();
+    let top = h * 0.30;
+    center_text(
+        title,
+        w / 2.0,
+        top,
+        fit_text_size(title, w - 24.0, 80.0, 28.0),
+        col,
+    );
     let level_name = g
         .level_id
         .and_then(|i| LEVELS.get(i))
         .map(|l| l.name)
         .unwrap_or("Skirmish");
-    center_text(level_name, w / 2.0, h * 0.34 + 38.0, 22.0, parchment());
     center_text(
-        &format!(
-            "Game time {}  •  Units lost {}  •  Enemies slain {}",
-            g.clock(),
-            g.losses,
-            g.kills
-        ),
+        level_name,
         w / 2.0,
-        h * 0.34 + 68.0,
-        18.0,
+        top + if phone { 30.0 } else { 38.0 },
+        fit_text_size(level_name, w - 20.0, if phone { 18.0 } else { 22.0 }, 10.0),
+        parchment(),
+    );
+    let stats_line = format!(
+        "Game time {}  /  Units lost {}  /  Enemies slain {}",
+        g.clock(),
+        g.losses,
+        g.kills
+    );
+    center_text(
+        &stats_line,
+        w / 2.0,
+        top + if phone { 54.0 } else { 68.0 },
+        fit_text_size(&stats_line, w - 20.0, if phone { 14.0 } else { 18.0 }, 8.0),
         parchment(),
     );
 
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
 
     let mut labels: Vec<(&str, OutcomeChoice)> = vec![("REPLAY", OutcomeChoice::Replay)];
     if g.outcome == Some(Outcome::Victory) && can_next {
@@ -1485,18 +2177,33 @@ pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
         OutcomeChoice::Menu,
     ));
 
-    let bw = 178.0;
-    let gap = 14.0;
-    let total = labels.len() as f32 * bw + (labels.len() - 1) as f32 * gap;
-    let mut x = w / 2.0 - total / 2.0;
-    let y = h * 0.56;
     let mut picked = OutcomeChoice::None;
-    for (label, choice) in labels {
-        let r = Rect::new(x, y, bw, 50.0);
-        if small_text_button(r, label, mouse, clicked) {
-            picked = choice;
+    if phone {
+        let bw = (w - 48.0).min(280.0);
+        let bh = 46.0;
+        let gap = 10.0;
+        let total = labels.len() as f32 * bh + (labels.len() - 1) as f32 * gap;
+        let mut y = (h * 0.52).min(h - 12.0 - total);
+        let x = (w - bw) / 2.0;
+        for (label, choice) in labels {
+            if big_button(Rect::new(x, y, bw, bh), label, mouse, clicked) {
+                picked = choice;
+            }
+            y += bh + gap;
         }
-        x += bw + gap;
+    } else {
+        let gap = 14.0;
+        let bw = 178.0;
+        let total = labels.len() as f32 * bw + (labels.len() - 1) as f32 * gap;
+        let mut x = w / 2.0 - total / 2.0;
+        let y = h * 0.56;
+        for (label, choice) in labels {
+            let r = Rect::new(x, y, bw, 50.0);
+            if small_text_button(r, label, mouse, clicked) {
+                picked = choice;
+            }
+            x += bw + gap;
+        }
     }
 
     if is_key_pressed(KeyCode::R) {
@@ -1512,15 +2219,22 @@ pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
 }
 
 pub fn draw_paused() {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
     draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.45));
-    center_text("PAUSED", w / 2.0, h / 2.0, 56.0, gold());
+    center_text(
+        "PAUSED",
+        w / 2.0,
+        h / 2.0,
+        fit_text_size("PAUSED", w - 20.0, 56.0, 20.0),
+        gold(),
+    );
     center_text(
         "Press P to resume",
         w / 2.0,
         h / 2.0 + 36.0,
-        20.0,
+        fit_text_size("Press P to resume", w - 20.0, 20.0, 9.0),
         parchment(),
     );
 }
@@ -1528,11 +2242,13 @@ pub fn draw_paused() {
 /// In-game Escape menu: resume, load a saved game (with the save list) or
 /// inspect the player's stats.
 pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> EscapeChoice {
-    let w = screen_width();
-    let h = screen_height();
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
+    let phone = compact();
     draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.62));
-    let mouse: Vec2 = mouse_position().into();
-    let clicked = is_mouse_button_released(MouseButton::Left);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
     let mission = g
         .level_id
         .and_then(|i| LEVELS.get(i))
@@ -1541,25 +2257,43 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
 
     match view {
         EscapeView::Main => {
-            let pw = 360.0;
-            let ph = 454.0;
+            let pw = if phone { (w - 24.0).min(360.0) } else { 360.0 };
+            let bh = if phone { 44.0 } else { 48.0 };
+            let ph = if phone {
+                70.0 + 5.0 * (bh + 10.0) - 10.0 + 28.0
+            } else {
+                454.0
+            };
             let x = (w - pw) / 2.0;
             let y = (h - ph) / 2.0;
             draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
             draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
-            center_text("GAME MENU", w / 2.0, y + 48.0, 32.0, gold());
+            let title_size = fit_text_size(
+                "GAME MENU",
+                pw - 24.0,
+                if phone { 26.0 } else { 32.0 },
+                14.0,
+            );
             center_text(
-                &format!("{mission}  •  {}", g.clock()),
+                "GAME MENU",
                 w / 2.0,
-                y + 74.0,
-                16.0,
+                y + if phone { 32.0 } else { 48.0 },
+                title_size,
+                gold(),
+            );
+            let sub = format!("{mission}  /  {}", g.clock());
+            center_text(
+                &sub,
+                w / 2.0,
+                y + if phone { 52.0 } else { 74.0 },
+                fit_text_size(&sub, pw - 20.0, if phone { 12.0 } else { 16.0 }, 8.0),
                 gray(),
             );
 
             let mut choice = EscapeChoice::None;
-            let bw = pw - 72.0;
-            let bh = 48.0;
-            let mut by = y + 102.0;
+            let pad = if phone { 16.0 } else { 36.0 };
+            let bw = pw - pad * 2.0;
+            let mut by = y + if phone { 68.0 } else { 102.0 };
             let buttons = [
                 ("RESUME", EscapeChoice::Resume),
                 ("SAVE GAME", EscapeChoice::Save),
@@ -1568,38 +2302,79 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
                 ("MAIN MENU", EscapeChoice::MainMenu),
             ];
             for (label, c) in buttons {
-                if big_button(Rect::new(x + 36.0, by, bw, bh), label, mouse, clicked) {
+                if big_button(Rect::new(x + pad, by, bw, bh), label, mouse, clicked) {
                     choice = c;
                 }
                 by += bh + 10.0;
             }
-            center_text("Esc resumes", w / 2.0, y + ph - 18.0, 14.0, gray());
+            center_text(
+                if phone { "Tap RESUME to continue" } else { "Esc resumes" },
+                w / 2.0,
+                y + ph - 14.0,
+                if phone { 12.0 } else { 14.0 },
+                gray(),
+            );
             choice
         }
         EscapeView::Saves => {
-            let pw = (w - 80.0).min(760.0);
-            let ph = (h - 80.0).min(560.0);
+            let pad = if phone { 24.0 } else { 80.0 };
+            let pw = (w - pad).min(760.0);
+            let ph = (h - pad).min(560.0);
             let x = (w - pw) / 2.0;
             let y = (h - ph) / 2.0;
             draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
             draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
-            center_text("SAVED GAMES", w / 2.0, y + 44.0, 30.0, gold());
+            let tsize = fit_text_size(
+                "SAVED GAMES",
+                pw - 20.0,
+                if phone { 22.0 } else { 30.0 },
+                12.0,
+            );
+            center_text(
+                "SAVED GAMES",
+                w / 2.0,
+                y + if phone { 28.0 } else { 44.0 },
+                tsize,
+                gold(),
+            );
 
-            let top = y + 72.0;
-            let row_h = 64.0;
-            let max_rows = (((ph - 150.0) / row_h) as usize).max(1);
+            let top = y + if phone { 46.0 } else { 72.0 };
+            let row_h = if phone { 50.0 } else { 64.0 };
+            let max_rows = (((ph - (top - y) - 52.0) / row_h) as usize).max(1);
             if entries.is_empty() {
-                center_text("No saved games yet", w / 2.0, top + 42.0, 22.0, parchment());
                 center_text(
-                    "Use SAVE GAME in the game menu (or F5) to save one.",
+                    "No saved games yet",
                     w / 2.0,
-                    top + 72.0,
-                    15.0,
+                    top + 36.0,
+                    fit_text_size(
+                        "No saved games yet",
+                        pw - 20.0,
+                        if phone { 18.0 } else { 22.0 },
+                        10.0,
+                    ),
+                    parchment(),
+                );
+                center_text(
+                    "Use SAVE GAME (or F5) to save one.",
+                    w / 2.0,
+                    top + 62.0,
+                    fit_text_size(
+                        "Use SAVE GAME (or F5) to save one.",
+                        pw - 20.0,
+                        if phone { 12.0 } else { 15.0 },
+                        8.0,
+                    ),
                     gray(),
                 );
             }
+            let inset = if phone { 10.0 } else { 24.0 };
             for (i, e) in entries.iter().take(max_rows).enumerate() {
-                let r = Rect::new(x + 24.0, top + i as f32 * row_h, pw - 48.0, row_h - 8.0);
+                let r = Rect::new(
+                    x + inset,
+                    top + i as f32 * row_h,
+                    pw - inset * 2.0,
+                    row_h - 6.0,
+                );
                 let hover = contains(r, mouse);
                 draw_rectangle(
                     r.x,
@@ -1624,15 +2399,29 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
                         Color::new(0.42, 0.35, 0.20, 1.0)
                     },
                 );
-                draw_text(&e.summary, r.x + 16.0, r.y + 24.0, 18.0, parchment());
-                draw_text(&e.detail, r.x + 16.0, r.y + 44.0, 13.0, gray());
                 let label = "LOAD >";
-                let lw = measure_text(label, None, 15, 1.0).width;
+                let lsize = if phone { 12.0 } else { 15.0 };
+                let lw = measure_text(label, None, lsize as u16, 1.0).width;
+                let max_t = (r.w - 24.0 - lw).max(40.0);
+                let ssize = fit_text_size(
+                    &e.summary,
+                    max_t,
+                    if phone { 15.0 } else { 18.0 },
+                    8.0,
+                );
+                draw_text(&e.summary, r.x + 10.0, r.y + r.h * 0.48, ssize, parchment());
+                let dsize = fit_text_size(
+                    &e.detail,
+                    r.w - 20.0,
+                    if phone { 12.0 } else { 13.0 },
+                    7.0,
+                );
+                draw_text(&e.detail, r.x + 10.0, r.y + r.h * 0.82, dsize, gray());
                 draw_text(
                     label,
-                    r.x + r.w - 16.0 - lw,
-                    r.y + r.h / 2.0 + 5.0,
-                    15.0,
+                    r.x + r.w - 10.0 - lw,
+                    r.y + r.h / 2.0 + lsize * 0.35,
+                    lsize,
                     Color::new(0.6, 0.85, 0.5, 1.0),
                 );
                 if hover && clicked {
@@ -1640,20 +2429,38 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
                 }
             }
 
-            let back = Rect::new(x + 24.0, y + ph - 48.0, 130.0, 32.0);
+            let back = Rect::new(
+                x + inset,
+                y + ph - (if phone { 42.0 } else { 48.0 }),
+                if phone { 104.0 } else { 130.0 },
+                if phone { 30.0 } else { 32.0 },
+            );
             if small_text_button(back, "< BACK", mouse, clicked) {
                 return EscapeChoice::Back;
             }
             EscapeChoice::None
         }
         EscapeView::Stats => {
-            let pw = (w - 80.0).min(540.0);
-            let ph = (h - 80.0).min(560.0);
+            let pad = if phone { 24.0 } else { 80.0 };
+            let pw = (w - pad).min(540.0);
+            let ph = (h - pad).min(560.0);
             let x = (w - pw) / 2.0;
             let y = (h - ph) / 2.0;
             draw_rectangle(x, y, pw, ph, Color::new(0.09, 0.08, 0.06, 0.98));
             draw_rectangle_lines(x, y, pw, ph, 2.0, gold());
-            center_text("STATS", w / 2.0, y + 44.0, 30.0, gold());
+            let tsize = fit_text_size(
+                "STATS",
+                pw - 20.0,
+                if phone { 22.0 } else { 30.0 },
+                12.0,
+            );
+            center_text(
+                "STATS",
+                w / 2.0,
+                y + if phone { 28.0 } else { 44.0 },
+                tsize,
+                gold(),
+            );
 
             let p = &g.players[g.player as usize];
             let villagers = g.count_kind(g.player, Kind::Villager);
@@ -1694,15 +2501,23 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
                 ("Units lost", g.losses.to_string()),
                 ("Enemies slain", g.kills.to_string()),
             ];
-            let mut ry = y + 90.0;
+            let fsize = if phone { 12.0 } else { 17.0 };
+            let step = if phone { 25.0 } else { 31.0 };
+            let mut ry = y + if phone { 62.0 } else { 90.0 };
+            let inset = if phone { 16.0 } else { 36.0 };
             for (label, value) in rows {
-                draw_text(label, x + 36.0, ry, 17.0, gray());
-                let vw = measure_text(&value, None, 17, 1.0).width;
-                draw_text(&value, x + pw - 36.0 - vw, ry, 17.0, parchment());
-                ry += 31.0;
+                draw_text(label, x + inset, ry, fsize, gray());
+                let vw = measure_text(&value, None, fsize as u16, 1.0).width;
+                draw_text(&value, x + pw - inset - vw, ry, fsize, parchment());
+                ry += step;
             }
 
-            let back = Rect::new(x + 24.0, y + ph - 48.0, 130.0, 32.0);
+            let back = Rect::new(
+                x + inset,
+                y + ph - (if phone { 42.0 } else { 48.0 }),
+                if phone { 104.0 } else { 130.0 },
+                if phone { 30.0 } else { 32.0 },
+            );
             if small_text_button(back, "< BACK", mouse, clicked) {
                 return EscapeChoice::Back;
             }
@@ -1712,12 +2527,47 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
 }
 
 pub fn draw_help() {
-    let w = screen_width();
-    let h = screen_height();
-    let r = Rect::new(w / 2.0 - 340.0, 18.0, 680.0, (h - 36.0).min(720.0));
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
+    let panel_w = (w - 32.0).min(680.0);
+    let r = Rect::new((w - panel_w) / 2.0, 18.0, panel_w, (h - 36.0).min(720.0));
     draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
     draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.09, 0.08, 0.06, 0.98));
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, gold());
+    if compact() {
+        let tsize = fit_text_size("CONTROLS", r.w - 20.0, 22.0, 12.0);
+        center_text("CONTROLS", w / 2.0, r.y + 34.0, tsize, gold());
+        let lines = [
+            "Tap a unit to select it / drag to box-select / double-tap to command.",
+            "Two fingers drag to pan and pinch to zoom; the - + buttons zoom too.",
+            "Villagers gather berries, wood, gold and stone; drop at the Town Center.",
+            "Build houses for population, barracks for soldiers and towers to defend.",
+            "Advance ages at the Town Center to strengthen your army.",
+            "Damaged buildings and military vehicles can be repaired by villagers: select a villager, double-tap the target.",
+            "Save from the top-bar menu (browser storage); load from LOAD GAME.",
+            "Complete the mission objective to win. Your Town Center falling means defeat.",
+        ];
+        let max_w = r.w - 24.0;
+        let line_h = 14.0;
+        let size = 11.0;
+        let mut y = r.y + 52.0;
+        for l in lines {
+            for line in wrap_text(l, max_w, size) {
+                draw_text(&line, r.x + 12.0, y, size, parchment());
+                y += line_h;
+            }
+            y += 4.0;
+        }
+        center_text(
+            "Press F1 or Esc to close",
+            w / 2.0,
+            r.y + r.h - 14.0,
+            11.0,
+            Color::new(0.7, 0.66, 0.55, 1.0),
+        );
+        return;
+    }
     center_text("CONTROLS", w / 2.0, r.y + 40.0, 30.0, gold());
     let lines = [
         "Left click            select unit / building",
@@ -1753,10 +2603,13 @@ pub fn draw_help() {
         "Complete the mission objective to win.",
         "If your Town Center is destroyed, you are defeated.",
     ];
+    let line_h = ((r.h - 100.0) / lines.len() as f32).clamp(10.0, 21.0);
+    let size = (line_h * 0.8).min(16.0);
     let mut y = r.y + 74.0;
     for l in lines {
-        draw_text(l, r.x + 40.0, y, 16.0, parchment());
-        y += 21.0;
+        let size = fit_text_size(l, r.w - 48.0, size, 8.0);
+        draw_text(l, r.x + 24.0, y, size, parchment());
+        y += line_h;
     }
     center_text(
         "Press F1 or Esc to close",

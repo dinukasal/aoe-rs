@@ -62,6 +62,10 @@ impl Music {
         }
     }
 
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
     fn sound(&self, track: Track) -> &Option<Sound> {
         match track {
             Track::Menu => &self.menu,

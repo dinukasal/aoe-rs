@@ -109,6 +109,8 @@ pub enum Kind {
     Gate,
     FishingBoat,
     WarShip,
+    Galleon,
+    TransportShip,
     Tree,
     BerryBush,
     GoldMine,
@@ -133,6 +135,8 @@ impl Kind {
                 | Kind::Preacher
                 | Kind::FishingBoat
                 | Kind::WarShip
+                | Kind::Galleon
+                | Kind::TransportShip
         )
     }
 
@@ -175,6 +179,7 @@ impl Kind {
                 | Kind::BatteringRam
                 | Kind::Catapult
                 | Kind::WarShip
+                | Kind::Galleon
         )
     }
 
@@ -191,7 +196,15 @@ impl Kind {
 
     /// Units that only travel on water.
     pub fn is_naval(self) -> bool {
-        matches!(self, Kind::FishingBoat | Kind::WarShip)
+        matches!(
+            self,
+            Kind::FishingBoat | Kind::WarShip | Kind::Galleon | Kind::TransportShip
+        )
+    }
+
+    /// A ship that ferries soldiers across the water.
+    pub fn is_transport(self) -> bool {
+        self == Kind::TransportShip
     }
 
     /// Raw food in a fish shoal, if this is a water resource.
@@ -249,6 +262,8 @@ pub struct Stats {
     pub projectile: bool,
     /// Siege engine: deals heavy bonus damage to buildings.
     pub siege: bool,
+    /// Soldiers this unit can carry (transport ships).
+    pub capacity: u32,
     pub aggro: f32,
 }
 
@@ -273,6 +288,7 @@ impl Default for Stats {
             dropoff: false,
             projectile: false,
             siege: false,
+            capacity: 0,
             aggro: 5.0,
         }
     }
@@ -543,6 +559,35 @@ pub fn stats(kind: Kind) -> Stats {
             aggro: 6.0,
             ..Default::default()
         },
+        Kind::Galleon => Stats {
+            name: "War Galleon",
+            hp: 520.0,
+            radius: 0.85,
+            speed: 2.2,
+            attack: 20.0,
+            range: 8.0,
+            armor: 2.0,
+            interval: 2.0,
+            pop: 3,
+            cost: [0, 220, 120, 0],
+            train_time: 32.0,
+            military: true,
+            projectile: true,
+            aggro: 8.0,
+            ..Default::default()
+        },
+        Kind::TransportShip => Stats {
+            name: "Transport Ship",
+            hp: 220.0,
+            radius: 0.7,
+            speed: 2.8,
+            armor: 1.0,
+            cost: [0, 100, 0, 0],
+            train_time: 16.0,
+            capacity: 10,
+            aggro: 0.0,
+            ..Default::default()
+        },
         Kind::Tree => Stats {
             name: "Tree",
             hp: 999.0,
@@ -612,6 +657,10 @@ pub enum TaskKind {
     Attack,
     AttackMove,
     Heal,
+    /// Walk to a friendly transport and go aboard.
+    Board,
+    /// Sail to a shore and put the passengers on land.
+    Unload,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -693,6 +742,22 @@ impl Task {
             dest: Vec2::ZERO,
         }
     }
+
+    pub fn boarding(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Board,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
+    pub fn unloading(dest: Vec2) -> Self {
+        Self {
+            kind: TaskKind::Unload,
+            target: None,
+            dest,
+        }
+    }
 }
 
 impl Default for Task {
@@ -731,6 +796,13 @@ pub struct Entity {
     pub carry: u32,
     pub carry_res: Option<Res>,
     pub amount: u32,
+    /// When set, this unit is aboard that transport ship and is kept out of
+    /// the world (no movement, combat, rendering or selection).
+    #[serde(default)]
+    pub aboard: Option<u32>,
+    /// For a transport: the ids of the units it is carrying.
+    #[serde(default)]
+    pub passengers: Vec<u32>,
     pub build_progress: f32,
     /// Fractional resources owed for repairs done since the last payment,
     /// one accumulator per resource.
@@ -767,6 +839,8 @@ impl Entity {
             carry: 0,
             carry_res: None,
             amount,
+            aboard: None,
+            passengers: Vec::new(),
             build_progress: 1.0,
             repair_debt: [0.0; 4],
             queue: Vec::new(),

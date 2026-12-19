@@ -193,7 +193,7 @@ impl CampaignProgress {
     }
 
     pub fn load(path: &str) -> Self {
-        std::fs::read_to_string(path)
+        crate::storage::read_file(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
@@ -201,7 +201,7 @@ impl CampaignProgress {
 
     pub fn save(&self, path: &str) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| e.to_string())
+        crate::storage::write_file(path, &json)
     }
 }
 

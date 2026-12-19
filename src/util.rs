@@ -6,6 +6,22 @@ use serde::{Deserialize, Serialize};
 pub const MAP_W: i32 = 64;
 pub const MAP_H: i32 = 64;
 
+/// Wall-clock seconds since the process started.
+/// Browsers (wasm) have no OS clock exposed to std, so use macroquad's timer there.
+pub fn now_secs() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        macroquad::time::get_time() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+}
+
 /// Isometric tile footprint (2:1 diamonds).
 pub const TILE_W: f32 = 64.0;
 pub const TILE_H: f32 = 32.0;

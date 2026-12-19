@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Age of Rust - mobile viewport harness</title>
+    <style>
+      body { margin: 0; background: #222; display: flex; gap: 20px; padding: 20px; font-family: sans-serif; color: #ccc; }
+      .phone { display: flex; flex-direction: column; gap: 6px; }
+      .label { font-size: 13px; }
+      iframe { border: 2px solid #555; background: #000; }
+    </style>
+  </head>
+  <body>
+    <div class="phone">
+      <div class="label">iPhone 12/13/14: 390 x 844</div>
+      <iframe src="/index.html?mute" width="390" height="844"></iframe>
+    </div>
+    <div class="phone">
+      <div class="label">Small Android: 360 x 640</div>
+      <iframe src="/index.html?mute" width="360" height="640"></iframe>
+    </div>
+    <div class="phone">
+      <div class="label">iPhone SE: 375 x 667</div>
+      <iframe src="/index.html?mute" width="375" height="667"></iframe>
+    </div>
+  </body>
+</html>

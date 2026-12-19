@@ -11,7 +11,7 @@ use crate::util::{
 };
 
 pub fn draw_game(g: &Game, cam: &IsoCamera) {
-    clear_background(Color::new(0.03, 0.05, 0.04, 1.0));
+    clear_background(Color::new(0.02, 0.025, 0.05, 1.0));
     draw_terrain(g, cam);
     draw_entities(g, cam);
     draw_projectiles(g, cam);
@@ -86,6 +86,41 @@ fn draw_terrain(g: &Game, cam: &IsoCamera) {
     let z = cam.zoom;
     let hw = TILE_W * 0.5 * z;
     let hh = TILE_H * 0.5 * z;
+    // Tile colours for the visible range plus a one-tile margin.
+    let (gx0, gy0) = (x0 - 1, y0 - 1);
+    let gw = (x1 - gx0 + 2) as usize;
+    let gh = (y1 - gy0 + 2) as usize;
+    let mut cols = vec![None; gw * gh];
+    for ty in 0..gh {
+        for tx in 0..gw {
+            let (x, y) = (gx0 + tx as i32, gy0 + ty as i32);
+            if g.map.in_bounds(x, y) {
+                cols[ty * gw + tx] = Some(tile_color(g, x, y));
+            }
+        }
+    }
+    // Corner colour: average of the in-map tiles touching it, lit by a soft
+    // rolling height field on land so the ground reads as gentle hills.
+    let corner = |cx: i32, cy: i32| -> Color {
+        let (mut acc, mut n, mut land) = (Color::new(0.0, 0.0, 0.0, 1.0), 0.0, 0.0);
+        for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            let (tx, ty) = (cx + dx - gx0, cy + dy - gy0);
+            if let Some(c) = cols[ty as usize * gw + tx as usize] {
+                acc.r += c.r;
+                acc.g += c.g;
+                acc.b += c.b;
+                n += 1.0;
+                if g.map.get(cx + dx, cy + dy) != Terrain::Water {
+                    land += 1.0;
+                }
+            }
+        }
+        let h = |x: i32, y: i32| fbm(x as f32 * 0.16 + 5.0, y as f32 * 0.16 - 9.0);
+        let slope = (h(cx - 1, cy) - h(cx + 1, cy)) + (h(cx, cy - 1) - h(cx, cy + 1));
+        let light = 1.0 + slope * 0.7 * (land / 4.0);
+        shade(Color::new(acc.r / n, acc.g / n, acc.b / n, 1.0), light)
+    };
+    let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
     for y in y0..=y1 {
         for x in x0..=x1 {
             let c = cam.world_to_screen(vec2(x as f32 + 0.5, y as f32 + 0.5));
@@ -96,11 +131,49 @@ fn draw_terrain(g: &Game, cam: &IsoCamera) {
             {
                 continue;
             }
-            draw_diamond(c, hw + 0.4, hh + 0.4, tile_color(g, x, y));
+            let pad = 0.4;
+            push_quad(
+                &mut mesh,
+                [
+                    (vec2(c.x, c.y - hh - pad), corner(x, y)),
+                    (vec2(c.x + hw + pad, c.y), corner(x + 1, y)),
+                    (vec2(c.x, c.y + hh + pad), corner(x + 1, y + 1)),
+                    (vec2(c.x - hw - pad, c.y), corner(x, y + 1)),
+                ],
+            );
+        }
+    }
+    draw_mesh(&mesh);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let c = cam.world_to_screen(vec2(x as f32 + 0.5, y as f32 + 0.5));
+            if c.x + hw < 0.0
+                || c.x - hw > cam.viewport.x
+                || c.y + hh < 0.0
+                || c.y - hh > cam.viewport.y
+            {
+                continue;
+            }
             draw_shore(g, x, y, c, hw, hh, z);
             draw_tile_detail(g, cam, x, y, z);
         }
     }
+}
+
+/// Appends a quad with per-corner colours (smooth gradients) to `mesh`.
+fn push_quad(mesh: &mut Mesh, pts: [(Vec2, Color); 4]) {
+    // macroquad clamps a draw call at 5000 indices, so flush in chunks.
+    if mesh.indices.len() + 6 >= 4800 {
+        draw_mesh(mesh);
+        mesh.vertices.clear();
+        mesh.indices.clear();
+    }
+    let base = mesh.vertices.len() as u16;
+    for (p, c) in pts {
+        mesh.vertices.push(Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, c));
+    }
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
 /// Base terrain colour: patchy grass/dirt, depth-shaded animated water and
@@ -111,17 +184,18 @@ fn tile_color(g: &Game, x: i32, y: i32) -> Color {
     let fine = vnoise(x as f32 * 0.9 + 3.1, y as f32 * 0.9 - 1.7);
     let col = match g.map.get(x, y) {
         Terrain::Grass => {
-            let k = 0.84 + 0.30 * n;
-            Color::new(
-                0.30 * k + 0.02 * fine,
-                0.47 * k + 0.02 * fine,
-                0.23 * k,
-                1.0,
-            )
+            // Lush meadow blending into sun-dried patches.
+            let k = 0.86 + 0.26 * n;
+            let dry = ((fbm(x as f32 * 0.07 + 40.0, y as f32 * 0.07 - 13.0) - 0.45) * 2.2)
+                .clamp(0.0, 1.0);
+            let lush = Color::new(0.25, 0.48, 0.19, 1.0);
+            let sun = Color::new(0.55, 0.60, 0.25, 1.0);
+            let c = mix(lush, sun, dry * 0.75);
+            Color::new(c.r * k + 0.02 * fine, c.g * k + 0.03 * fine, c.b * k, 1.0)
         }
         Terrain::Dirt => {
             let k = 0.86 + 0.26 * n;
-            Color::new(0.47 * k, 0.39 * k, 0.26 * k, 1.0)
+            Color::new(0.58 * k, 0.44 * k, 0.28 * k, 1.0)
         }
         Terrain::Water => {
             if is_ford(g, x, y) {
@@ -144,8 +218,8 @@ fn tile_color(g: &Game, x: i32, y: i32) -> Color {
                 let wave = ((x as f32 * 0.55 + t * 0.9).sin() * (y as f32 * 0.4 - t * 0.6).cos())
                     * 0.5
                     + 0.5;
-                let deep = Color::new(0.08, 0.24, 0.40, 1.0);
-                let shallow = Color::new(0.19, 0.44, 0.53, 1.0);
+                let deep = Color::new(0.05, 0.20, 0.40, 1.0);
+                let shallow = Color::new(0.14, 0.52, 0.60, 1.0);
                 let c = mix(deep, shallow, shore * 0.8 + wave * 0.10);
                 shade(c, 0.94 + wave * 0.10)
             }
@@ -322,19 +396,20 @@ fn draw_tile_detail(g: &Game, cam: &IsoCamera, x: i32, y: i32, z: f32) {
 /// Soft vignette and a warm sunlight grade over the finished world.
 fn draw_atmosphere(cam: &IsoCamera) {
     let vp = cam.viewport;
-    draw_rectangle(0.0, 0.0, vp.x, vp.y, Color::new(1.0, 0.86, 0.55, 0.018));
-    let steps = 28;
-    let th = 7.0;
-    for i in 0..steps {
-        let t = i as f32 / steps as f32;
-        let a = 0.20 * t * t;
-        let col = Color::new(0.0, 0.0, 0.0, a);
-        let d = i as f32 * th;
-        draw_rectangle(0.0, d, vp.x, th + 0.5, col);
-        draw_rectangle(0.0, vp.y - d - th, vp.x, th + 0.5, col);
-        draw_rectangle(d, 0.0, th + 0.5, vp.y, col);
-        draw_rectangle(vp.x - d - th, 0.0, th + 0.5, vp.y, col);
+    draw_rectangle(0.0, 0.0, vp.x, vp.y, Color::new(1.0, 0.86, 0.55, 0.025));
+    let d = vp.x.min(vp.y) * 0.22;
+    let dark = Color::new(0.02, 0.01, 0.0, 0.38);
+    let clear = Color::new(0.02, 0.01, 0.0, 0.0);
+    let (o, i) = (
+        [vec2(0.0, 0.0), vec2(vp.x, 0.0), vp, vec2(0.0, vp.y)],
+        [vec2(d, d), vec2(vp.x - d, d), vp - vec2(d, d), vec2(d, vp.y - d)],
+    );
+    let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        push_quad(&mut mesh, [(o[k], dark), (o[n], dark), (i[n], clear), (i[k], clear)]);
     }
+    draw_mesh(&mesh);
 }
 
 // ---------------------------------------------------------------------------
@@ -368,6 +443,9 @@ fn draw_entities(g: &Game, cam: &IsoCamera) {
     let mut list: Vec<(f32, usize)> = Vec::new();
     for (i, e) in g.entities.iter().enumerate() {
         if e.dead {
+            continue;
+        }
+        if e.aboard.is_some() {
             continue;
         }
         if e.owner != Some(g.player) && !g.visible_at_pos(e.pos) {
@@ -1284,8 +1362,18 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
     let owner = e.owner.unwrap_or(0);
     let col = player_color(owner);
     let selected = g.selected.contains(&e.id);
-    let warship = e.kind == Kind::WarShip;
-    let scale = if warship { 1.25 } else { 0.95 };
+    let warship = matches!(e.kind, Kind::WarShip | Kind::Galleon);
+    let galleon = e.kind == Kind::Galleon;
+    let transport = e.kind.is_transport();
+    let scale = if galleon {
+        1.9
+    } else if transport {
+        1.4
+    } else if warship {
+        1.25
+    } else {
+        0.95
+    };
     // Gentle bobbing on the waves.
     let bob = (e.anim * 2.2 + e.id as f32).sin() * 1.2 * z;
     let c = vec2(s.x, s.y + bob);
@@ -1336,7 +1424,15 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
     );
 
     // Mast and sail.
-    let mast_h = if warship { 22.0 } else { 15.0 };
+    let mast_h = if galleon {
+        32.0
+    } else if warship {
+        22.0
+    } else if transport {
+        18.0
+    } else {
+        15.0
+    };
     draw_line(
         c.x,
         c.y - hh * 0.3,
@@ -1374,7 +1470,8 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
         draw_circle(c.x + hl * 0.55, c.y - hh * 0.2, 3.5 * z, shade(col, 0.9));
         draw_circle_lines(c.x + hl * 0.55, c.y - hh * 0.2, 3.5 * z, 1.0, gold());
         // Oars.
-        for k in 0..3 {
+        let oars = if galleon { 5 } else { 3 };
+        for k in 0..oars {
             let ox = c.x - 6.0 * z + k as f32 * 6.0 * z;
             draw_line(
                 ox,
@@ -1384,6 +1481,55 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
                 1.0 * z,
                 Color::new(0.35, 0.26, 0.15, 1.0),
             );
+        }
+        if galleon {
+            // A second mast and a stern castle mark the flagship.
+            draw_line(
+                c.x - hl * 0.45,
+                c.y - hh * 0.3,
+                c.x - hl * 0.45,
+                c.y - 18.0 * z,
+                1.4 * z,
+                Color::new(0.30, 0.22, 0.12, 1.0),
+            );
+            fill_poly(
+                &[
+                    vec2(c.x - hl * 0.45, c.y - 17.0 * z),
+                    vec2(c.x - hl * 0.45 + 8.0 * z, c.y - 12.0 * z),
+                    vec2(c.x - hl * 0.45, c.y - 8.0 * z),
+                ],
+                shade(col, 1.1),
+            );
+            draw_rectangle(
+                c.x + hl * 0.35,
+                c.y - hh - 9.0 * z,
+                9.0 * z,
+                6.0 * z,
+                Color::new(0.55, 0.40, 0.22, 1.0),
+            );
+        }
+    } else if transport {
+        // Open cargo deck with a boarding ramp at the bow.
+        draw_rectangle(
+            c.x - hl * 0.4,
+            c.y - hh * 0.2,
+            hl * 0.8,
+            hh * 0.7,
+            Color::new(0.36, 0.24, 0.13, 1.0),
+        );
+        draw_line(
+            c.x + hl * 0.85,
+            c.y + hh * 0.5,
+            c.x + hl * 1.25,
+            c.y + hh * 1.2,
+            2.0 * z,
+            Color::new(0.55, 0.40, 0.22, 1.0),
+        );
+        // The soldiers stand on deck.
+        for k in 0..e.passengers.len().min(6) {
+            let px = c.x - 7.0 * z + k as f32 * 2.8 * z * scale;
+            draw_circle(px, c.y - 1.5 * z, 1.4 * z, shade(col, 1.0));
+            draw_circle(px, c.y - 3.0 * z, 0.9 * z, Color::new(0.86, 0.72, 0.55, 1.0));
         }
     } else {
         // Fishing net trailing behind the boat.
@@ -1856,6 +2002,8 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     // Contact shadow cast by the building.
     let shadow: Vec<Vec2> = c.iter().map(|p| *p + vec2(4.0 * z, 3.0 * z)).collect();
     fill_poly(&shadow, Color::new(0.0, 0.0, 0.0, 0.16));
+    let long: Vec<Vec2> = c.iter().map(|p| *p + vec2(9.0 * z, 5.0 * z)).collect();
+    fill_poly(&long, Color::new(0.0, 0.0, 0.05, 0.10));
 
     // Ground plinth. Watch towers sit on a slimmer base so they read as
     // tall and narrow rather than wide and bulky.
@@ -1880,19 +2028,35 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let right = inset_pts[1];
     let back = inset_pts[0];
     let wall_col = match e.kind {
-        Kind::House => Color::new(0.62, 0.52, 0.38, 1.0),
-        Kind::Barracks => Color::new(0.48, 0.42, 0.34, 1.0),
-        Kind::TownCenter => Color::new(0.62, 0.60, 0.54, 1.0),
-        Kind::Temple => Color::new(0.68, 0.64, 0.56, 1.0),
-        Kind::WatchTower => Color::new(0.58, 0.56, 0.50, 1.0),
+        Kind::House => Color::new(0.78, 0.64, 0.44, 1.0),
+        Kind::Barracks => Color::new(0.58, 0.48, 0.36, 1.0),
+        Kind::TownCenter => Color::new(0.80, 0.74, 0.62, 1.0),
+        Kind::Temple => Color::new(0.88, 0.84, 0.74, 1.0),
+        Kind::WatchTower => Color::new(0.66, 0.62, 0.54, 1.0),
         _ => Color::new(0.55, 0.5, 0.42, 1.0),
     };
-    fill_poly(&[left, front, front + up, left + up], shade(wall_col, 0.78));
-    fill_poly(
-        &[front, right, right + up, front + up],
-        shade(wall_col, 1.0),
-    );
-    fill_poly(&[right, back, back + up, right + up], shade(wall_col, 0.7));
+    // Faces are lit from the upper left and darken towards the ground.
+    let mut walls = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
+    for (a, b, k) in [(right, back, 0.62), (left, front, 0.80), (front, right, 1.0)] {
+        let top_c = shade(wall_col, k * 1.06);
+        let base_c = shade(wall_col, k * 0.66);
+        push_quad(&mut walls, [(a, base_c), (b, base_c), (b + up, top_c), (a + up, top_c)]);
+    }
+    draw_mesh(&walls);
+    // Masonry courses and corner edge highlight.
+    let courses = (wall_h / (6.0 * z)) as i32;
+    for (a, b, k) in [(left, front, 0.62), (front, right, 0.78)] {
+        for i in 1..courses {
+            let o = up * (i as f32 / courses as f32);
+            draw_line(a.x + o.x, a.y + o.y, b.x + o.x, b.y + o.y, 0.8 * z.max(0.8), alpha(shade(wall_col, k), 0.55));
+        }
+    }
+    draw_line(front.x, front.y, front.x, front.y - wall_h, 1.2 * z, shade(wall_col, 1.25));
+    // Owner-coloured trim under the eaves.
+    let trim = 3.0 * z;
+    let tv = vec2(0.0, trim);
+    fill_poly(&[left + up, front + up, front + up + tv, left + up + tv], shade(ocol, 0.75));
+    fill_poly(&[front + up, right + up, right + up + tv, front + up + tv], ocol);
 
     // Door.
     let door_p = left.lerp(front, 0.55) + up * 0.05;
@@ -1933,12 +2097,12 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let top = up;
     let apex = center + up + vec2(0.0, -roof_h);
     let roof_col = match e.kind {
-        Kind::House => Color::new(0.52, 0.30, 0.20, 1.0),
-        Kind::Barracks => Color::new(0.42, 0.24, 0.18, 1.0),
-        Kind::TownCenter => Color::new(0.36, 0.34, 0.42, 1.0),
-        Kind::Temple => Color::new(0.52, 0.42, 0.22, 1.0),
-        Kind::WatchTower => Color::new(0.30, 0.30, 0.36, 1.0),
-        _ => Color::new(0.5, 0.3, 0.2, 1.0),
+        Kind::House => Color::new(0.70, 0.34, 0.20, 1.0),
+        Kind::Barracks => Color::new(0.56, 0.26, 0.18, 1.0),
+        Kind::TownCenter => Color::new(0.30, 0.38, 0.52, 1.0),
+        Kind::Temple => Color::new(0.66, 0.50, 0.22, 1.0),
+        Kind::WatchTower => Color::new(0.34, 0.36, 0.46, 1.0),
+        _ => Color::new(0.62, 0.34, 0.2, 1.0),
     };
     let edges = [(back, right), (right, front), (front, left), (left, back)];
     for (i, (a, b)) in edges.iter().enumerate() {
@@ -1949,6 +2113,14 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
             _ => 0.62,
         };
         fill_poly(&[*a + top, *b + top, apex], shade(roof_col, k));
+        // Rows of roof tiles.
+        for r in 1..4 {
+            let t = r as f32 / 4.0;
+            let p0 = (*a + top).lerp(apex, t);
+            let p1 = (*b + top).lerp(apex, t);
+            draw_line(p0.x, p0.y, p1.x, p1.y, 0.9 * z.max(0.8), shade(roof_col, k * 0.72));
+        }
+        draw_line(apex.x, apex.y, a.x + top.x, a.y + top.y, 1.0 * z, shade(roof_col, k * 1.25));
     }
 
     // Ridge line.
@@ -2387,42 +2559,40 @@ fn draw_fog(g: &Game, cam: &IsoCamera) {
     let (x0, y0, x1, y1) = visible_tile_bounds(cam);
     let hw = TILE_W * 0.5 * cam.zoom;
     let hh = TILE_H * 0.5 * cam.zoom;
+    let fog = |x: i32, y: i32| -> f32 {
+        if g.tile_visible(x, y) {
+            0.0
+        } else if g.tile_explored(x, y) {
+            0.48
+        } else {
+            1.0
+        }
+    };
+    // Corner darkness averages the four tiles around it: soft, round edges.
+    let corner = |cx: i32, cy: i32| -> Color {
+        let a = (fog(cx - 1, cy - 1) + fog(cx, cy - 1) + fog(cx - 1, cy) + fog(cx, cy)) * 0.25;
+        Color::new(0.02, 0.025, 0.05, a)
+    };
+    let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
     for y in y0..=y1 {
         for x in x0..=x1 {
-            if g.tile_visible(x, y) {
+            let (a, b, c4, d) = (corner(x, y), corner(x + 1, y), corner(x + 1, y + 1), corner(x, y + 1));
+            if a.a + b.a + c4.a + d.a == 0.0 {
                 continue;
             }
-            let explored = g.tile_explored(x, y);
-            // Count visible / explored neighbours to feather the boundary.
-            let mut vis = 0;
-            let mut exp = 0;
-            for (dx, dy) in [
-                (1, 0),
-                (-1, 0),
-                (0, 1),
-                (0, -1),
-                (1, 1),
-                (1, -1),
-                (-1, 1),
-                (-1, -1),
-            ] {
-                if g.tile_visible(x + dx, y + dy) {
-                    vis += 1;
-                }
-                if g.tile_explored(x + dx, y + dy) {
-                    exp += 1;
-                }
-            }
             let c = cam.world_to_screen(vec2(x as f32 + 0.5, y as f32 + 0.5));
-            if explored {
-                let a = (0.50 - 0.045 * vis as f32).clamp(0.20, 0.50);
-                draw_diamond(c, hw + 0.6, hh + 0.6, Color::new(0.02, 0.03, 0.06, a));
-            } else {
-                let a = (1.0 - 0.05 * exp as f32).clamp(0.72, 1.0);
-                draw_diamond(c, hw + 0.6, hh + 0.6, Color::new(0.01, 0.01, 0.03, a));
-            }
+            push_quad(
+                &mut mesh,
+                [
+                    (vec2(c.x, c.y - hh), a),
+                    (vec2(c.x + hw, c.y), b),
+                    (vec2(c.x, c.y + hh), c4),
+                    (vec2(c.x - hw, c.y), d),
+                ],
+            );
         }
     }
+    draw_mesh(&mesh);
 }
 
 fn draw_placement(g: &Game, cam: &IsoCamera) {

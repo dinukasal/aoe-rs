@@ -31,6 +31,10 @@ pub enum Command {
     Build(u32),
     Repair(u32),
     Heal(u32),
+    /// Soldiers: board the friendly transport with this id.
+    Board(u32),
+    /// Transport: sail toward this point and unload on the nearest shore.
+    Unload(Vec2),
     Stop,
 }
 
@@ -239,11 +243,22 @@ impl Game {
         }
     }
 
-    /// Creates a campaign level. Extra starting forces are placed around the
-    /// two bases on the level's fixed map seed.
+    /// Creates a campaign level on its canonical map layout. Extra starting
+    /// forces are placed around the two bases on the level's fixed map seed.
+    #[cfg(test)]
     pub fn new_level(idx: usize) -> Self {
+        Self::new_level_with_seed(idx, 0)
+    }
+
+    /// Creates a campaign level on a map varied by `seed`, so replaying a
+    /// mission or starting a fresh game does not show the same terrain. Pass
+    /// `0` for the level's canonical layout (used by tests and fixed seeds).
+    pub fn new_level_with_seed(idx: usize, seed: u64) -> Self {
         let level = LEVELS[idx];
-        let mut g = Self::new_with_map(level.seed, level.map);
+        let map_seed = level
+            .seed
+            .wrapping_add(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut g = Self::new_with_map(map_seed, level.map);
         g.level_id = Some(idx);
         g.objective = level.objective;
         g.players[0].resources = level.player_res;
@@ -321,8 +336,13 @@ impl Game {
             self.paint_blob(x, y, r, Terrain::Dirt);
         }
 
-        // One base per player, spread around the map.
+        // One base per player, spread around the map. Shuffle the spots so
+        // every game starts from a different corner.
         self.bases = base_positions(self.players.len());
+        for i in (1..self.bases.len()).rev() {
+            let j = rng.range(0, (i + 1) as i32) as usize;
+            self.bases.swap(i, j);
+        }
 
         // Small water ponds, kept away from both bases.
         match self.map_kind {
@@ -1007,6 +1027,10 @@ impl Game {
 
     fn update_entity(&mut self, id: u32, dt: f32) {
         let Some(i) = self.index_of(id) else { return };
+        // Units aboard a transport are frozen: the ship carries them.
+        if self.entities[i].aboard.is_some() {
+            return;
+        }
         {
             let e = &mut self.entities[i];
             e.cooldown = (e.cooldown - dt).max(0.0);
@@ -1052,6 +1076,8 @@ impl Game {
             TaskKind::Build => self.update_build(i, dt),
             TaskKind::Repair => self.update_repair(i, dt),
             TaskKind::Heal => self.update_heal(i, dt),
+            TaskKind::Board => self.update_board(i, dt),
+            TaskKind::Unload => self.update_unload(i, dt),
         }
     }
 
@@ -1206,6 +1232,9 @@ impl Game {
         let mut best_building: Option<(f32, u32)> = None;
         for e in &self.entities {
             if e.dead || e.kind.is_resource() {
+                continue;
+            }
+            if e.aboard.is_some() {
                 continue;
             }
             let Some(o) = e.owner else { continue };
@@ -1410,6 +1439,161 @@ impl Game {
         }
     }
 
+    /// Walks a soldier to a friendly transport and puts it aboard.
+    fn update_board(&mut self, i: usize, dt: f32) {
+        let Some(sid) = self.entities[i].task.target else {
+            self.set_idle(i);
+            return;
+        };
+        let Some((skind, spos, cargo)) = self
+            .entity(sid)
+            .map(|s| (s.kind, s.pos, s.passengers.len()))
+        else {
+            self.set_idle(i);
+            return;
+        };
+        if !skind.is_transport() {
+            self.set_idle(i);
+            return;
+        }
+        if cargo >= stats(skind).capacity as usize {
+            if self.entities[i].owner == Some(self.player) {
+                self.notify("The transport is full");
+                self.play_sfx(SfxEvent::Error);
+            }
+            self.set_idle(i);
+            return;
+        }
+        if self.entities[i].pos.distance(spos) <= 4.0 {
+            let uid = self.entities[i].id;
+            self.entities[i].aboard = Some(sid);
+            self.set_idle(i);
+            if let Some(sm) = self.entity_mut(sid) {
+                sm.passengers.push(uid);
+            }
+            if self.entities[i].owner == Some(self.player) {
+                self.play_sfx(SfxEvent::Command);
+            }
+            return;
+        }
+        self.move_unit(i, dt);
+        if self.path_done(i) {
+            if self.entities[i].owner == Some(self.player) {
+                self.notify("The transport is out of reach");
+                self.play_sfx(SfxEvent::Error);
+            }
+            self.set_idle(i);
+        }
+    }
+
+    /// Sails a transport to a shore and puts its passengers on land.
+    fn update_unload(&mut self, i: usize, dt: f32) {
+        if self.entities[i].passengers.is_empty() {
+            self.set_idle(i);
+            return;
+        }
+        if !self.path_done(i) {
+            self.move_unit(i, dt);
+            return;
+        }
+        let n = self.entities[i].passengers.len();
+        let mut spots = self.land_spots_near(self.entities[i].pos, n, 3);
+        if spots.is_empty() {
+            spots = self.land_spots_near(self.entities[i].task.dest, n, 3);
+        }
+        if spots.is_empty() {
+            if self.entities[i].owner == Some(self.player) {
+                self.notify("No shore nearby to unload at");
+                self.play_sfx(SfxEvent::Error);
+            }
+            self.set_idle(i);
+            return;
+        }
+        let passengers = std::mem::take(&mut self.entities[i].passengers);
+        let mut remaining = Vec::new();
+        let mut landed = 0;
+        for pid in passengers {
+            if let Some(spot) = spots.get(landed) {
+                if let Some(pe) = self.entity_mut(pid) {
+                    pe.aboard = None;
+                    pe.pos = *spot;
+                    pe.task = Task::idle();
+                    pe.path.clear();
+                    pe.path_i = 0;
+                }
+                landed += 1;
+            } else {
+                remaining.push(pid);
+            }
+        }
+        self.entities[i].passengers = remaining;
+        if self.entities[i].owner == Some(self.player) {
+            self.notify(format!("Unloaded {} soldier(s)", landed));
+            self.play_sfx(SfxEvent::Command);
+        }
+        self.set_idle(i);
+    }
+
+    /// A transport was destroyed: dump its cargo on the nearest shore, or
+    /// drown the soldiers when there is no land to reach.
+    fn lose_transport_cargo(&mut self, ship_id: u32) {
+        let (owner, pos, passengers) = match self.entities.iter_mut().find(|e| e.id == ship_id) {
+            Some(e) => (e.owner, e.pos, std::mem::take(&mut e.passengers)),
+            None => return,
+        };
+        let mut spots = self.land_spots_near(pos, passengers.len(), 4);
+        let mut lost = 0u32;
+        for pid in passengers {
+            if let Some(pe) = self.entity_mut(pid) {
+                if let Some(spot) = spots.pop() {
+                    pe.aboard = None;
+                    pe.pos = spot;
+                    pe.task = Task::idle();
+                    pe.path.clear();
+                    pe.path_i = 0;
+                } else {
+                    pe.dead = true;
+                    lost += 1;
+                }
+            }
+        }
+        if owner == Some(self.player) {
+            if lost > 0 {
+                self.notify(format!("Your transport sank! {} soldier(s) were lost", lost));
+            } else {
+                self.notify("Your transport sank! The soldiers made it ashore");
+            }
+            self.play_sfx(SfxEvent::Alert);
+        }
+    }
+
+    /// Walkable land tiles around a point, nearest rings first.
+    fn land_spots_near(&self, center: Vec2, max: usize, radius: i32) -> Vec<Vec2> {
+        let mut spots = Vec::new();
+        if max == 0 {
+            return spots;
+        }
+        let t = (center.x.floor() as i32, center.y.floor() as i32);
+        for r in 0..=radius {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if r > 0 && dx.abs() != r && dy.abs() != r {
+                        continue;
+                    }
+                    let x = t.0 + dx;
+                    let y = t.1 + dy;
+                    if self.map.walkable(&self.blocked, x, y) {
+                        spots.push(vec2(x as f32 + 0.5, y as f32 + 0.5));
+                        if spots.len() >= max {
+                            return spots;
+                        }
+                    }
+                }
+            }
+        }
+        spots
+    }
+
     fn damage(&mut self, target: u32, atk: f32, _attacker_owner: u32) {
         let Some(t) = self.entity(target) else { return };
         let armor = stats(t.kind).armor;
@@ -1432,6 +1616,9 @@ impl Game {
                 self.losses += 1;
             } else if target_owner.is_some() {
                 self.kills += 1;
+            }
+            if target_kind.is_transport() {
+                self.lose_transport_cargo(target);
             }
         }
         // Warn once per target every few seconds, like the classic "under
@@ -2042,7 +2229,10 @@ impl Game {
                     | Kind::Catapult
             ),
             Kind::Temple => kind == Kind::Preacher,
-            Kind::Dock => matches!(kind, Kind::FishingBoat | Kind::WarShip),
+            Kind::Dock => matches!(
+                kind,
+                Kind::FishingBoat | Kind::WarShip | Kind::Galleon | Kind::TransportShip
+            ),
             _ => false,
         };
         if !allowed {
@@ -2126,6 +2316,9 @@ impl Game {
                 continue;
             };
             if self.entities[i].owner != Some(owner) || !self.entities[i].kind.is_unit() {
+                continue;
+            }
+            if self.entities[i].aboard.is_some() {
                 continue;
             }
             let offset = formation_offset(k);
@@ -2221,6 +2414,41 @@ impl Game {
                 Command::Stop => {
                     self.set_idle(i);
                     applied = true;
+                }
+                Command::Board(tid) => {
+                    let kind = self.entities[i].kind;
+                    let ok = !kind.is_naval()
+                        && *id != tid
+                        && self
+                            .entity(tid)
+                            .map(|t| t.owner == Some(owner) && t.kind.is_transport())
+                            .unwrap_or(false);
+                    if ok {
+                        self.entities[i].task = Task::boarding(tid);
+                        self.entities[i].path.clear();
+                        self.entities[i].path_i = 0;
+                        // Soldiers path to the nearest shore rather than to the
+                        // hull itself, which sits out on the water.
+                        let ship_pos = self.entity(tid).map(|t| t.pos).unwrap_or(Vec2::ZERO);
+                        match self.land_spots_near(ship_pos, 1, 8).first().copied() {
+                            Some(shore) => {
+                                self.path_unit_to_point(i, shore);
+                            }
+                            None => {
+                                self.path_unit_to_entity(i, tid);
+                            }
+                        }
+                        applied = true;
+                    }
+                }
+                Command::Unload(dest) => {
+                    if self.entities[i].kind.is_transport() {
+                        self.entities[i].task = Task::unloading(dest);
+                        self.entities[i].path.clear();
+                        self.entities[i].path_i = 0;
+                        self.path_unit_to_point(i, dest);
+                        applied = true;
+                    }
                 }
             }
         }
@@ -2334,6 +2562,7 @@ impl Game {
             .entities
             .iter()
             .filter(|e| !e.dead && e.owner == Some(self.player) && e.kind == kind)
+            .filter(|e| e.aboard.is_none())
             .filter(|e| {
                 let s = cam.world_to_screen(e.pos);
                 s.x >= 0.0 && s.x <= cam.viewport.x && s.y >= 0.0 && s.y <= cam.viewport.y
@@ -2374,6 +2603,9 @@ impl Game {
             if e.dead || e.owner != Some(self.player) || !e.kind.is_unit() {
                 continue;
             }
+            if e.aboard.is_some() {
+                continue;
+            }
             let s = cam.world_to_screen(e.pos);
             if s.x >= rect.x && s.x <= rect.x + rect.w && s.y >= rect.y && s.y <= rect.y + rect.h {
                 hits.push(e.id);
@@ -2398,6 +2630,9 @@ impl Game {
         let mut best_obj: Option<(f32, u32)> = None;
         for e in &self.entities {
             if e.dead {
+                continue;
+            }
+            if e.aboard.is_some() {
                 continue;
             }
             if e.owner != Some(self.player) && !self.visible_at_pos(e.pos) {
@@ -2579,7 +2814,7 @@ impl Game {
                 (
                     e.pos,
                     stats(e.kind).radius,
-                    e.kind.is_unit() && !e.dead,
+                    e.kind.is_unit() && !e.dead && e.aboard.is_none(),
                     e.kind,
                 )
             };
@@ -2592,7 +2827,7 @@ impl Game {
                     (
                         e.pos,
                         stats(e.kind).radius,
-                        e.kind.is_unit() && !e.dead,
+                        e.kind.is_unit() && !e.dead && e.aboard.is_none(),
                         e.kind,
                     )
                 };
@@ -2635,6 +2870,12 @@ impl Game {
             &self.blocked
         };
         self.map.walkable(grid, x, y)
+    }
+
+    /// True when land units could stand at this point (used to tell a
+    /// transport's right-click "unload here" from "sail here").
+    pub fn is_land_point(&self, p: Vec2) -> bool {
+        self.tile_walkable_for(Kind::Villager, p)
     }
 
     // -----------------------------------------------------------------
@@ -2682,6 +2923,9 @@ impl Game {
         let mut vis = vec![false; (MAP_W * MAP_H) as usize];
         for e in &self.entities {
             if e.dead || e.owner != Some(self.player) {
+                continue;
+            }
+            if e.aboard.is_some() {
                 continue;
             }
             if e.is_foundation() {
@@ -2786,11 +3030,11 @@ impl Game {
 
     pub fn save_to_file(&self, path: &str) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
-        std::fs::write(path, json).map_err(|e| format!("write {path}: {e}"))
+        crate::storage::write_file(path, &json)
     }
 
     pub fn load_from_file(path: &str) -> Result<Game, String> {
-        let data = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        let data = crate::storage::read_file(path)?;
         let mut g: Game = serde_json::from_str(&data).map_err(|e| format!("parse: {e}"))?;
         if g.ais.is_empty() {
             for (i, p) in g.players.iter().enumerate() {
@@ -2809,10 +3053,7 @@ impl Game {
 
     /// Path for a fresh save file, so saves accumulate instead of overwriting.
     pub fn new_save_path() -> String {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = crate::storage::now_secs();
         format!("savegame-{secs}.json")
     }
 
@@ -2823,13 +3064,11 @@ impl Game {
 
     /// All saves on disk, newest first, ready to show in the load menu.
     pub fn list_saves() -> Vec<SaveEntry> {
+        let now = crate::storage::now_secs();
         save_files()
             .into_iter()
             .map(|(path, modified)| {
-                let ago = match modified.elapsed() {
-                    Ok(d) => format_ago(d.as_secs()),
-                    Err(_) => "just now".to_string(),
-                };
+                let ago = format_ago(now.saturating_sub(modified));
                 let shown = path.strip_prefix("./").unwrap_or(&path);
                 match Game::load_from_file(&path) {
                     Ok(g) => {
@@ -2841,14 +3080,14 @@ impl Game {
                             None => "Skirmish".to_string(),
                         };
                         SaveEntry {
-                            summary: format!("{mission}  •  {}", format_time(g.time)),
-                            detail: format!("saved {ago}  •  {shown}"),
+                            summary: format!("{mission}  /  {}", format_time(g.time)),
+                            detail: format!("saved {ago}  /  {shown}"),
                             path,
                         }
                     }
                     Err(_) => SaveEntry {
                         summary: "Unreadable save".to_string(),
-                        detail: format!("saved {ago}  •  {shown}"),
+                        detail: format!("saved {ago}  /  {shown}"),
                         path,
                     },
                 }
@@ -2873,30 +3112,16 @@ impl Game {
 /// One entry in the load-game menu.
 pub struct SaveEntry {
     pub path: String,
-    /// e.g. "Mission 3: Gold Rush  •  04:12"
+    /// e.g. "Mission 3: Gold Rush  /  04:12"
     pub summary: String,
-    /// e.g. "saved 5 min ago  •  savegame-1234.json"
+    /// e.g. "saved 5 min ago  /  savegame-1234.json"
     pub detail: String,
 }
 
-/// Save files in the working directory, newest first.
-fn save_files() -> Vec<(String, std::time::SystemTime)> {
-    let mut out = Vec::new();
-    if let Ok(dir) = std::fs::read_dir(".") {
-        for entry in dir.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("savegame") && name.ends_with(".json") {
-                let modified = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                out.push((entry.path().to_string_lossy().into_owned(), modified));
-            }
-        }
-    }
-    out.sort_by(|a, b| b.1.cmp(&a.1));
-    out
+/// Saved games, newest first, wherever this build keeps them (disk or
+/// browser storage).
+fn save_files() -> Vec<(String, u64)> {
+    crate::storage::list_files()
 }
 
 fn format_ago(secs: u64) -> String {
@@ -3016,6 +3241,32 @@ mod tests {
             g.update(1.0 / 30.0);
             t += 1.0 / 30.0;
         }
+    }
+
+    /// A point offset from the player's base toward the map centre, so a
+    /// carved sea stays on the board wherever the shuffled base lands.
+    fn sea_near_base(g: &Game, dx: f32, dy: f32) -> Vec2 {
+        let b = g.bases[0];
+        let sx = if b.x < MAP_W as f32 * 0.5 { dx } else { -dx };
+        let sy = if b.y < MAP_H as f32 * 0.5 { dy } else { -dy };
+        b + vec2(sx, sy)
+    }
+
+    #[test]
+    fn campaign_maps_vary_per_play() {
+        let canonical = Game::new_level(0);
+        let varied = Game::new_level_with_seed(0, 0xC0FF_EE12_3456_789A);
+        let changed = canonical
+            .map
+            .terrain
+            .iter()
+            .zip(&varied.map.terrain)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 10, "campaign replay reused the same map ({changed} tiles differ)");
+        // The level keeps its terrain style even when the layout changes.
+        let water = |g: &Game| g.map.terrain.iter().filter(|t| **t == Terrain::Water).count();
+        assert!(water(&varied) > 0, "varied level lost its water");
     }
 
     #[test]
@@ -3335,7 +3586,7 @@ mod tests {
         let mut g = Game::new(5);
         g.players[0].resources = [0; 4];
         // Carve a sea next to the player's base.
-        let c = g.bases[0] + vec2(10.0, -10.0);
+        let c = sea_near_base(&g, 10.0, -10.0);
         let (x0, y0) = (c.x as i32, c.y as i32);
         for y in y0..y0 + 7 {
             for x in x0..x0 + 7 {
@@ -3368,7 +3619,7 @@ mod tests {
     fn villagers_net_fish_near_the_shore() {
         let mut g = Game::new(5);
         // Carve a pond next to the player's base.
-        let c = g.bases[0] + vec2(10.0, -10.0);
+        let c = sea_near_base(&g, 10.0, -10.0);
         let (x0, y0) = (c.x as i32, c.y as i32);
         for y in y0..y0 + 5 {
             for x in x0..x0 + 5 {
@@ -3402,7 +3653,7 @@ mod tests {
     #[test]
     fn deep_water_fish_cannot_be_netted() {
         let mut g = Game::new(5);
-        let c = g.bases[0] + vec2(10.0, -10.0);
+        let c = sea_near_base(&g, 10.0, -10.0);
         let (x0, y0) = (c.x as i32, c.y as i32);
         for y in y0..y0 + 7 {
             for x in x0..x0 + 7 {
@@ -3430,7 +3681,7 @@ mod tests {
     #[test]
     fn ships_stay_on_water() {
         let mut g = Game::new(8);
-        let c = g.bases[0] + vec2(10.0, -10.0);
+        let c = sea_near_base(&g, 10.0, -10.0);
         let (x0, y0) = (c.x as i32, c.y as i32);
         for y in y0..y0 + 6 {
             for x in x0..x0 + 6 {
@@ -3477,11 +3728,88 @@ mod tests {
     }
 
     #[test]
+    fn galleon_is_much_larger_and_stronger_than_the_galley() {
+        let galley = stats(Kind::WarShip);
+        let galleon = stats(Kind::Galleon);
+        assert!(galleon.hp > galley.hp * 2.0, "galleon should be far tougher");
+        assert!(galleon.attack > galley.attack * 2.0, "galleon should hit harder");
+        assert!(galleon.radius > galley.radius, "galleon should be a bigger ship");
+        assert!(galleon.range > galley.range);
+        assert!(Kind::Galleon.is_naval() && Kind::Galleon.is_military());
+        assert!(Kind::Galleon.is_unit());
+    }
+
+    fn carve_sea(g: &mut Game, x0: i32, y0: i32, w: i32, h: i32) {
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                g.map.set(x, y, Terrain::Water);
+            }
+        }
+        g.entities.retain(|e| {
+            let p = e.pos;
+            !(p.x >= x0 as f32
+                && p.x < (x0 + w) as f32
+                && p.y >= y0 as f32
+                && p.y < (y0 + h) as f32)
+        });
+        g.rebuild_blocked();
+    }
+
+    #[test]
+    fn transport_carries_soldiers_and_unloads_them() {
+        let mut g = Game::new(31);
+        let c = sea_near_base(&g, 10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        carve_sea(&mut g, x0, y0, 8, 8);
+        let ship = g.spawn_unit(Kind::TransportShip, 0, vec2(x0 as f32 + 2.5, y0 as f32 + 3.5));
+        let soldier = g.spawn_unit(Kind::Militia, 0, vec2(x0 as f32 - 2.5, y0 as f32 + 3.5));
+
+        g.issue_command(&[soldier], Command::Board(ship), 0);
+        step(&mut g, 8.0);
+        assert_eq!(
+            g.entity(soldier).unwrap().aboard,
+            Some(ship),
+            "soldier never boarded the transport"
+        );
+        assert_eq!(g.entity(ship).unwrap().passengers, vec![soldier]);
+
+        // Order the loaded transport ashore; it drops the soldier on land.
+        let shore = vec2(x0 as f32 - 2.5, y0 as f32 + 3.5);
+        g.issue_command(&[ship], Command::Unload(shore), 0);
+        step(&mut g, 8.0);
+        let s = g.entity(soldier).unwrap();
+        assert_eq!(s.aboard, None, "soldier was never unloaded");
+        assert!(g.is_land_point(s.pos), "unloaded onto water at {:?}", s.pos);
+        assert!(g.entity(ship).unwrap().passengers.is_empty());
+    }
+
+    #[test]
+    fn transport_refuses_over_capacity() {
+        let mut g = Game::new(32);
+        let c = sea_near_base(&g, 10.0, -10.0);
+        let (x0, y0) = (c.x as i32, c.y as i32);
+        carve_sea(&mut g, x0, y0, 8, 8);
+        let ship = g.spawn_unit(Kind::TransportShip, 0, vec2(x0 as f32 + 2.5, y0 as f32 + 3.5));
+        let cap = stats(Kind::TransportShip).capacity as usize;
+        for _ in 0..cap {
+            let p = g.nearest_walkable_tile(vec2(x0 as f32 - 2.0, y0 as f32 + 3.5)).unwrap();
+            let u = g.spawn_unit(Kind::Militia, 0, vec2(p.0 as f32 + 0.5, p.1 as f32 + 0.5));
+            g.entity_mut(ship).unwrap().passengers.push(u);
+            g.entity_mut(u).unwrap().aboard = Some(ship);
+        }
+        let extra = g.spawn_unit(Kind::Militia, 0, vec2(x0 as f32 - 2.5, y0 as f32 + 3.5));
+        g.issue_command(&[extra], Command::Board(ship), 0);
+        step(&mut g, 6.0);
+        assert_eq!(g.entity(extra).unwrap().aboard, None);
+        assert_eq!(g.entity(ship).unwrap().passengers.len(), cap);
+    }
+
+    #[test]
     fn dock_trains_ships() {
         let mut g = Game::new(6);
         g.players[0].resources = [1000; 4];
         // A little sea next to the player's base.
-        let c = g.bases[0] + vec2(10.0, -10.0);
+        let c = sea_near_base(&g, 10.0, -10.0);
         let (x0, y0) = (c.x as i32, c.y as i32);
         for y in y0..y0 + 6 {
             for x in x0..x0 + 6 {
@@ -3823,7 +4151,7 @@ mod tests {
         let path = path.to_str().unwrap();
         g.save_to_file(path).unwrap();
         let mut loaded = Game::load_from_file(path).unwrap();
-        let _ = std::fs::remove_file(path);
+        crate::storage::remove_file(path);
 
         assert!((g.time - loaded.time).abs() < 1e-4);
         assert_eq!(g.next_id, loaded.next_id);

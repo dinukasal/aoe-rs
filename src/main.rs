@@ -9,6 +9,7 @@ mod music;
 mod player;
 mod render;
 mod sfx;
+mod storage;
 mod ui;
 mod util;
 
@@ -22,7 +23,7 @@ use music::{Music, Track};
 use sfx::{Sfx, SfxEvent};
 use ui::{
     EscapeChoice, EscapeView, LevelChoice, MapChoice, MenuChoice, OutcomeChoice, SavesChoice,
-    UiAction,
+    SettingsChoice, UiAction,
 };
 use util::{Camera, MAP_H, MAP_W};
 
@@ -32,6 +33,7 @@ enum Screen {
     Levels,
     Maps,
     Saves,
+    Settings,
     Playing,
 }
 
@@ -54,23 +56,29 @@ fn random_seed() -> u64 {
             return seed;
         }
     }
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x1234_5678);
+    // No OS clock in the browser; now_secs falls back to macroquad's timer there.
+    let t = util::now_secs();
     t ^ 0x9E37_79B9_7F4A_7C15
 }
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    ui::refresh_layout();
     let smoke = std::env::var("AOE_SMOKE").is_ok();
     let screenshot = std::env::var("AOE_SCREENSHOT").ok();
     let mut game = Game::new(random_seed());
     let mut sfx = Sfx::new().await;
     let mut music = Music::new().await;
+    if storage::start_muted() {
+        sfx.toggle_mute();
+        music.set_muted(true);
+    }
     let mut cam = Camera::new();
     cam.center = game.bases[0];
+    if ui::compact() {
+        // Phones have tiny CSS pixels; start a bit closer in.
+        cam.zoom = 1.6;
+    }
     let mut saves: Vec<SaveEntry> = Vec::new();
     let mut difficulty = Difficulty::Medium;
     let mut opponents = 1u32;
@@ -81,6 +89,7 @@ async fn main() {
             Some("levels") => Screen::Levels,
             Some("maps") => Screen::Maps,
             Some("saves") => Screen::Saves,
+            Some("settings") => Screen::Settings,
             _ => Screen::Playing,
         }
     } else {
@@ -100,12 +109,20 @@ async fn main() {
     let mut drag_start: Option<Vec2> = None;
     let mut attack_move = false;
     let mut last_click: Option<(f64, Vec2, u32)> = None;
+    let mut last_tap: Option<(f64, Vec2, Vec<u32>)> = None;
+    let mut last_pinch: Option<(Vec2, f32)> = None;
+    let mut last_touch: f64 = -10.0;
     let mut last_group_tap: Option<(f64, usize)> = None;
     let mut last_mouse: Vec2 = mouse_position().into();
     let mut frames = 0u32;
 
     loop {
+        ui::refresh_layout();
+        ui::tick_pointer();
         let dt = get_frame_time().min(0.05);
+        if !touches().is_empty() {
+            last_touch = macroquad::time::get_time();
+        }
         let mouse: Vec2 = mouse_position().into();
         cam.viewport = vec2(screen_width(), screen_height());
         music.play(if screen == Screen::Playing {
@@ -136,7 +153,29 @@ async fn main() {
                     saves = Game::list_saves();
                     screen = Screen::Saves;
                 }
+                MenuChoice::Settings => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Settings;
+                }
                 MenuChoice::None => {}
+            }
+        } else if screen == Screen::Settings {
+            match ui::draw_settings(!sfx.muted, !music.is_muted()) {
+                SettingsChoice::ToggleSound => {
+                    let muted = sfx.toggle_mute();
+                    if !muted {
+                        sfx.play(SfxEvent::Click);
+                    }
+                }
+                SettingsChoice::ToggleMusic => {
+                    music.set_muted(!music.is_muted());
+                    sfx.play(SfxEvent::Click);
+                }
+                SettingsChoice::Back => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Menu;
+                }
+                SettingsChoice::None => {}
             }
         } else if screen == Screen::Saves {
             match ui::draw_saves_menu(&saves) {
@@ -171,7 +210,7 @@ async fn main() {
             match ui::draw_level_select(&progress) {
                 LevelChoice::Start(i) => {
                     sfx.play(SfxEvent::Click);
-                    game = Game::new_level(i);
+                    game = Game::new_level_with_seed(i, random_seed());
                     cam = Camera::new();
                     cam.center = game.bases[0];
                     drag_start = None;
@@ -277,6 +316,28 @@ async fn main() {
                         cam.center -= Camera::un_iso((mouse - last_mouse) / cam.zoom);
                         drag_start = None;
                     }
+                    // Two fingers: drag to pan (follow the midpoint, the
+                    // simulated mouse jumps between fingers) and spread or
+                    // pinch to zoom around that midpoint.
+                    let ts = touches();
+                    if ts.len() >= 2 {
+                        let mid = ts.iter().map(|t| t.position).sum::<Vec2>() / ts.len() as f32;
+                        let spread = ts[0].position.distance(ts[1].position);
+                        if let Some((prev_mid, prev_spread)) = last_pinch {
+                            cam.center -= Camera::un_iso((mid - prev_mid) / cam.zoom);
+                            if prev_spread > 1.0 && spread > 1.0 {
+                                let before = cam.screen_to_world(mid);
+                                cam.zoom =
+                                    (cam.zoom * (spread / prev_spread)).clamp(min_zoom(), 2.6);
+                                let after = cam.screen_to_world(mid);
+                                cam.center += before - after;
+                            }
+                        }
+                        last_pinch = Some((mid, spread));
+                        drag_start = None;
+                    } else {
+                        last_pinch = None;
+                    }
                     cam.clamp();
                     game.mouse_world = cam.screen_to_world(mouse);
 
@@ -295,6 +356,8 @@ async fn main() {
                             &mut drag_start,
                             &mut attack_move,
                             &mut last_click,
+                            &mut last_tap,
+                            &mut last_touch,
                         );
                         handle_hotkeys(&mut game, &mut cam, &mut attack_move);
                         handle_control_groups(&mut game, &mut cam, &mut last_group_tap);
@@ -400,7 +463,7 @@ async fn main() {
                         OutcomeChoice::Replay => {
                             sfx.play(SfxEvent::Click);
                             game = match game.level_id {
-                                Some(i) => Game::new_level(i),
+                                Some(i) => Game::new_level_with_seed(i, random_seed()),
                                 None => Game::new(random_seed()),
                             };
                             cam = Camera::new();
@@ -412,7 +475,7 @@ async fn main() {
                             sfx.play(SfxEvent::Click);
                             if let Some(i) = game.level_id {
                                 if i + 1 < LEVELS.len() {
-                                    game = Game::new_level(i + 1);
+                                    game = Game::new_level_with_seed(i + 1, random_seed());
                                     cam = Camera::new();
                                     cam.center = game.bases[0];
                                     drag_start = None;
@@ -458,6 +521,15 @@ async fn main() {
 // Camera
 // ---------------------------------------------------------------------------
 
+/// Phones get a wider zoom-out range so the whole base fits on screen.
+fn min_zoom() -> f32 {
+    if ui::compact() {
+        0.25
+    } else {
+        0.45
+    }
+}
+
 fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
     let mut sx = 0.0;
     let mut sy = 0.0;
@@ -473,7 +545,12 @@ fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
     if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
         sx += 1.0;
     }
-    if !ui::mouse_over_ui(mouse) {
+    if ui::compact() || !ui::mouse_over_ui(mouse) {
+        // Top/bottom bar heights are in design units; the mouse and viewport
+        // are in CSS pixels, so convert through the UI scale.
+        let scale = ui::ui_scale();
+        let top_h = ui::top_bar_h() * scale;
+        let bot_h = ui::bottom_h() * scale;
         let edge = 10.0;
         if mouse.x < edge {
             sx -= 1.0;
@@ -481,11 +558,11 @@ fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
         if mouse.x > cam.viewport.x - edge {
             sx += 1.0;
         }
-        if mouse.y > ui::top_bar_h() + edge && mouse.y < cam.viewport.y - ui::bottom_h() - edge {
-            if mouse.y < ui::top_bar_h() + edge * 2.0 {
+        if mouse.y > top_h + edge && mouse.y < cam.viewport.y - bot_h - edge {
+            if mouse.y < top_h + edge * 2.0 {
                 sy -= 1.0;
             }
-            if mouse.y > cam.viewport.y - ui::bottom_h() - edge * 2.0 {
+            if mouse.y > cam.viewport.y - bot_h - edge * 2.0 {
                 sy += 1.0;
             }
         }
@@ -503,7 +580,7 @@ fn zoom_camera(cam: &mut Camera, mouse: Vec2) {
     let (_, wy) = mouse_wheel();
     if wy.abs() > 0.001 {
         let before = cam.screen_to_world(mouse);
-        cam.zoom = (cam.zoom * 1.12f32.powf(wy)).clamp(0.45, 2.6);
+        cam.zoom = (cam.zoom * 1.12f32.powf(wy)).clamp(min_zoom(), 2.6);
         let after = cam.screen_to_world(mouse);
         cam.center += before - after;
     }
@@ -520,6 +597,8 @@ fn handle_game_input(
     drag_start: &mut Option<Vec2>,
     attack_move: &mut bool,
     last_click: &mut Option<(f64, Vec2, u32)>,
+    last_tap: &mut Option<(f64, Vec2, Vec<u32>)>,
+    last_touch: &mut f64,
 ) {
     let over_ui = ui::mouse_over_ui(mouse);
     let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
@@ -598,6 +677,21 @@ fn handle_game_input(
         if let Some(start) = drag_start.take() {
             if !over_ui && !space_held {
                 if start.distance(mouse) < 6.0 {
+                    // Touch has no right button: a double tap gives the
+                    // right-click command, using the selection from before
+                    // the first tap (which may have changed it).
+                    let now = macroquad::time::get_time();
+                    if !touches().is_empty() || now - *last_touch < 0.2 {
+                        *last_touch = -10.0;
+                        if let Some((t, p, prev)) = last_tap.take() {
+                            if now - t < 0.35 && p.distance(mouse) < 30.0 {
+                                game.selected = prev;
+                                right_click(game, cam, mouse);
+                                return;
+                            }
+                        }
+                        *last_tap = Some((now, mouse, game.selected.clone()));
+                    }
                     let picked = game.pick(game.mouse_world, cam, mouse);
                     let now = macroquad::time::get_time();
                     let double_click = match (picked, *last_click) {
@@ -670,6 +764,33 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
                 return;
             }
             _ => {}
+        }
+    }
+
+    // Soldiers board a friendly transport, and a loaded transport unloads
+    // when told to go ashore. Both take priority over plain move orders.
+    let target_info = target.and_then(|tid| game.entity(tid).map(|e| (tid, e.kind, e.owner)));
+    let has_soldier = selected.iter().any(|id| {
+        game.entity(*id)
+            .map(|e| e.owner == Some(0) && e.kind.is_unit() && !e.kind.is_naval())
+            .unwrap_or(false)
+    });
+    if let Some((tid, kind, owner)) = target_info {
+        if owner == Some(0) && kind.is_transport() && has_soldier {
+            game.issue_command(&selected, Command::Board(tid), 0);
+            return;
+        }
+    }
+    let transport = selected.iter().copied().find(|id| {
+        game.entity(*id)
+            .map(|e| e.owner == Some(0) && e.kind.is_transport() && !e.passengers.is_empty())
+            .unwrap_or(false)
+    });
+    if let Some(tid) = transport {
+        let clicked_transport = target_info.map(|(_, k, _)| k.is_transport()).unwrap_or(false);
+        if game.is_land_point(game.mouse_world) && !clicked_transport {
+            game.issue_command(&[tid], Command::Unload(game.mouse_world), 0);
+            return;
         }
     }
 
@@ -862,6 +983,16 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
                     game.train(b, Kind::WarShip);
                 }
             }
+            if is_key_pressed(KeyCode::E) {
+                if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
+                    game.train(b, Kind::TransportShip);
+                }
+            }
+            if is_key_pressed(KeyCode::R) {
+                if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
+                    game.train(b, Kind::Galleon);
+                }
+            }
         }
         _ => {}
     }
@@ -963,6 +1094,14 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
         UiAction::Menu => {}
         UiAction::JumpCamera(p) => {
             cam.center = p;
+            cam.clamp();
+        }
+        UiAction::Zoom(f) => {
+            let mid = cam.viewport * 0.5;
+            let before = cam.screen_to_world(mid);
+            cam.zoom = (cam.zoom * f).clamp(min_zoom(), 2.6);
+            let after = cam.screen_to_world(mid);
+            cam.center += before - after;
             cam.clamp();
         }
         UiAction::Notify(msg) => game.notify_error(msg),

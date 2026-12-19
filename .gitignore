@@ -2,3 +2,5 @@
 savegame*.json
 campaign.json
 .DS_Store
+
+web/aoe.wasm
