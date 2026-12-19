@@ -6,7 +6,7 @@
     <title>Age of Rust</title>
     <style>
       html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; }
-      canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+      canvas { display: block; position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; height: 100dvh; outline: none; touch-action: none; }
     </style>
     <!-- Google Analytics -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-8EG1JXCSR4"></script>
@@ -20,6 +20,40 @@
   <body>
     <canvas id="glcanvas" tabindex="1" oncontextmenu="return false"></canvas>
     <script src="mq_js_bundle.js"></script>
+    <script>
+      // Mobile browsers shrink the visible viewport when the address / toolbar
+      // bar is showing; size the canvas to the actually visible area so the
+      // bottom HUD rows are not hidden behind the browser UI.
+      (function () {
+        var safeProbe = document.createElement("div");
+        safeProbe.style.cssText =
+          "position:absolute;visibility:hidden;height:env(safe-area-inset-bottom,0px);";
+        document.body.appendChild(safeProbe);
+        var fitting = false;
+        function fitViewport() {
+          if (fitting) return;
+          fitting = true;
+          var vv = window.visualViewport;
+          var w = vv ? vv.width : window.innerWidth;
+          var h = vv ? vv.height : window.innerHeight;
+          var safeBottom = safeProbe.offsetHeight || 0;
+          var c = document.getElementById("glcanvas");
+          if (!c) { fitting = false; return; }
+          c.style.width = Math.round(w) + "px";
+          c.style.height = Math.round(Math.max(200, h - safeBottom)) + "px";
+          window.dispatchEvent(new Event("resize"));
+          fitting = false;
+        }
+        window.addEventListener("load", fitViewport);
+        window.addEventListener("resize", fitViewport);
+        window.addEventListener("orientationchange", fitViewport);
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener("resize", fitViewport);
+          window.visualViewport.addEventListener("scroll", fitViewport);
+        }
+        fitViewport();
+      })();
+    </script>
     <script>
       // Save-game storage bridge: Rust calls these through wasm imports and
       // the data lives in localStorage, so saves survive page reloads.
