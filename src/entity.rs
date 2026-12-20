@@ -809,6 +809,9 @@ pub struct Entity {
     #[serde(default, deserialize_with = "deserialize_repair_debt")]
     pub repair_debt: [f32; 4],
     pub queue: Vec<QueueItem>,
+    /// Pending foundations a villager was told to build after its current one.
+    #[serde(default)]
+    pub build_queue: Vec<u32>,
     pub rally: Vec2,
 
     pub dead: bool,
@@ -844,6 +847,7 @@ impl Entity {
             build_progress: 1.0,
             repair_debt: [0.0; 4],
             queue: Vec::new(),
+            build_queue: Vec::new(),
             rally: pos,
             dead: false,
             gather_timer: 0.0,

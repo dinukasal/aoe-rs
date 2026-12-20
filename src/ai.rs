@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entity::{Kind, Res, TaskKind};
 use crate::game::{Command, Game};
-use crate::util::Rng;
+use crate::util::{MAP_H, MAP_W, Rng};
 
 /// How hard the computer opponent plays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -360,7 +360,10 @@ impl AiState {
         else {
             return;
         };
-        let center = g.entity(tc).map(|e| e.pos).unwrap_or(vec2(32.0, 32.0));
+        let center = g
+            .entity(tc)
+            .map(|e| e.pos)
+            .unwrap_or(vec2(MAP_W as f32 * 0.5, MAP_H as f32 * 0.5));
         if let Some(tile) = g.find_spot_near(kind, center) {
             if let Some(fid) = g.place_building(kind, self.owner, tile) {
                 let builders: Vec<u32> = g

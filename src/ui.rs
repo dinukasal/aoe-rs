@@ -22,8 +22,9 @@ pub enum UiAction {
     Speed(f32),
     Pause,
     Menu,
+    Help,
     JumpCamera(Vec2),
-    /// Multiply the camera zoom by this factor (about the screen centre).
+    /// Multiply the camera zoom by this factor (about the visible map centre).
     Zoom(f32),
     /// Show a notice in the HUD (e.g. why a command was refused).
     Notify(String),
@@ -213,6 +214,15 @@ pub fn ui_mouse() -> Vec2 {
 /// True when the layout is narrow enough to need the phone layout.
 pub fn compact() -> bool {
     COMPACT.load(Ordering::Relaxed)
+}
+
+/// Centre of the map area (between the HUD bars) in CSS pixels.
+pub fn map_center_screen() -> Vec2 {
+    let s = ui_scale();
+    let top = (top_bar_h() + if compact() { objective_h() } else { 0.0 }) * s;
+    let bot = bottom_h() * s;
+    let map_h = (screen_height() - top - bot).max(1.0);
+    vec2(screen_width() * 0.5, top + map_h * 0.5)
 }
 
 /// Scopes the scaled UI camera to one draw call, restoring the default
@@ -773,6 +783,20 @@ fn draw_top_bar_compact(
         actions.push(UiAction::Pause);
     }
     let menu_rect = Rect::new(pause_rect.x - 4.0 - bw, by, bw, bh);
+    // Controls/help button: phones have no F1 key.
+    let help_x = x + 38.0;
+    if help_x + 26.0 <= menu_rect.x - 4.0
+        && small_btn_sized(
+            Rect::new(help_x, by, 26.0, bh),
+            "?",
+            false,
+            mouse,
+            clicked,
+            14.0,
+        )
+    {
+        actions.push(UiAction::Help);
+    }
     if small_btn_sized(menu_rect, "", false, mouse, clicked, 12.0) {
         actions.push(UiAction::Menu);
     }
@@ -2539,18 +2563,18 @@ pub fn draw_help() {
         let tsize = fit_text_size("CONTROLS", r.w - 20.0, 22.0, 12.0);
         center_text("CONTROLS", w / 2.0, r.y + 34.0, tsize, gold());
         let lines = [
-            "Tap a unit to select it / drag to box-select / double-tap to command.",
-            "Two fingers drag to pan and pinch to zoom; the - + buttons zoom too.",
-            "Villagers gather berries, wood, gold and stone; drop at the Town Center.",
-            "Build houses for population, barracks for soldiers and towers to defend.",
-            "Advance ages at the Town Center to strengthen your army.",
-            "Damaged buildings and military vehicles can be repaired by villagers: select a villager, double-tap the target.",
-            "Save from the top-bar menu (browser storage); load from LOAD GAME.",
-            "Complete the mission objective to win. Your Town Center falling means defeat.",
+            "Tap a unit or building to select it. Drag on the map to box-select your units.",
+            "Double-tap the map to move there; double-tap a resource, enemy or damaged building to gather, attack, build or repair.",
+            "Pan the map by dragging with two fingers; pinch with two fingers or use the - + buttons to zoom.",
+            "Tap the ? button in the top bar for these controls again.",
+            "Villagers gather berries, wood, gold and stone; drop at the Town Center. Build houses for population, barracks for soldiers and towers to defend.",
+            "Advance ages at the Town Center to strengthen your army. Complete the mission objective to win; if your Town Center falls you are defeated.",
+            "The game autosaves while you play and when you open the menu: choose LOAD GAME to continue from the latest save.",
+            "Top-bar buttons: pause ||, speed, menu (save / load / stats), zoom - + and ? help.",
         ];
         let max_w = r.w - 24.0;
-        let line_h = 14.0;
-        let size = 11.0;
+        let line_h = 13.0;
+        let size = 10.5;
         let mut y = r.y + 52.0;
         for l in lines {
             for line in wrap_text(l, max_w, size) {
@@ -2560,7 +2584,7 @@ pub fn draw_help() {
             y += 4.0;
         }
         center_text(
-            "Press F1 or Esc to close",
+            "Tap anywhere to close",
             w / 2.0,
             r.y + r.h - 14.0,
             11.0,
@@ -2589,6 +2613,7 @@ pub fn draw_help() {
         "X                     stop selected units",
         "P                     pause      M  mute      Esc  menu      F1  this help",
         "F5 / F9               save / load game  (also Cmd/Ctrl+S / O)",
+        "Autosave              every few seconds; latest appears in LOAD GAME",
         "Esc                   cancel placement / clear selection",
         "",
         "Villagers gather food from berries, wood from trees,",

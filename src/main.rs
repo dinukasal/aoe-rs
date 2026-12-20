@@ -61,6 +61,24 @@ fn random_seed() -> u64 {
     t ^ 0x9E37_79B9_7F4A_7C15
 }
 
+/// Save the running game into a timestamped autosave slot, replacing the
+/// previous autosave. Works on desktop (files) and in the browser
+/// (localStorage) through `storage`.
+fn write_autosave(game: &Game) -> bool {
+    let path = format!("savegame-auto-{}.json", storage::now_secs());
+    if game.save_to_file(&path).is_err() {
+        return false;
+    }
+    // Keep only the newest autosave, including autosaves left behind by
+    // earlier browser sessions.
+    for (name, _) in storage::list_files() {
+        if name != path && name.contains("-auto-") {
+            storage::remove_file(&name);
+        }
+    }
+    true
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     ui::refresh_layout();
@@ -114,12 +132,26 @@ async fn main() {
     let mut last_touch: f64 = -10.0;
     let mut last_group_tap: Option<(f64, usize)> = None;
     let mut last_mouse: Vec2 = mouse_position().into();
+    let mut last_autosave: f64 = macroquad::time::get_time();
     let mut frames = 0u32;
 
     loop {
         ui::refresh_layout();
         ui::tick_pointer();
         let dt = get_frame_time().min(0.05);
+        let now_t = macroquad::time::get_time();
+        // Periodic autosave while a mission / skirmish is in progress.
+        // Skipped for automated smoke/screenshot runs so they leave no files.
+        if screen == Screen::Playing
+            && !smoke
+            && screenshot.is_none()
+            && game.outcome.is_none()
+            && !help
+            && now_t - last_autosave >= 6.0
+        {
+            write_autosave(&game);
+            last_autosave = now_t;
+        }
         if !touches().is_empty() {
             last_touch = macroquad::time::get_time();
         }
@@ -297,6 +329,8 @@ async fn main() {
                 } else if attack_move {
                     attack_move = false;
                 } else if game.outcome.is_none() {
+                    write_autosave(&game);
+                    last_autosave = macroquad::time::get_time();
                     saves = Game::list_saves();
                     escape = Some(EscapeView::Main);
                 }
@@ -386,6 +420,9 @@ async fn main() {
 
             if help {
                 ui::draw_help();
+                if is_mouse_button_released(MouseButton::Left) {
+                    help = false;
+                }
             } else {
                 let actions = ui::draw_ui(&game, &cam);
                 if !actions.is_empty() {
@@ -395,8 +432,13 @@ async fn main() {
                     for a in actions {
                         match a {
                             UiAction::Menu => {
+                                write_autosave(&game);
+                                last_autosave = macroquad::time::get_time();
                                 saves = Game::list_saves();
                                 escape = Some(EscapeView::Main);
+                            }
+                            UiAction::Help => {
+                                help = true;
                             }
                             other => apply_ui(other, &mut game, &mut cam),
                         }
@@ -545,7 +587,7 @@ fn pan_camera(cam: &mut Camera, dt: f32, mouse: Vec2) {
     if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
         sx += 1.0;
     }
-    if ui::compact() || !ui::mouse_over_ui(mouse) {
+    if touches().is_empty() && !ui::compact() && !ui::mouse_over_ui(mouse) {
         // Top/bottom bar heights are in design units; the mouse and viewport
         // are in CSS pixels, so convert through the UI scale.
         let scale = ui::ui_scale();
@@ -1091,13 +1133,13 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
         UiAction::Pause => game.paused = !game.paused,
         // The menu needs to touch app-level state (saves, overlay view), so
         // it is handled by the caller instead.
-        UiAction::Menu => {}
+        UiAction::Menu | UiAction::Help => {}
         UiAction::JumpCamera(p) => {
             cam.center = p;
             cam.clamp();
         }
         UiAction::Zoom(f) => {
-            let mid = cam.viewport * 0.5;
+            let mid = ui::map_center_screen();
             let before = cam.screen_to_world(mid);
             cam.zoom = (cam.zoom * f).clamp(min_zoom(), 2.6);
             let after = cam.screen_to_world(mid);

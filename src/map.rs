@@ -1,4 +1,4 @@
-//! Tile map and A* pathfinding on the 64x64 grid.
+//! Tile map and A* pathfinding on the isometric grid.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

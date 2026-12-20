@@ -329,7 +329,7 @@ impl Game {
         let mut rng = Rng::new(seed);
 
         // A little terrain variation.
-        for _ in 0..18 {
+        for _ in 0..28 {
             let x = rng.range(2, MAP_W - 2);
             let y = rng.range(2, MAP_H - 2);
             let r = rng.range(1, 4);
@@ -349,7 +349,7 @@ impl Game {
             MapKind::Lakes => {
                 let mut placed = 0;
                 let mut tries = 0;
-                while placed < 4 && tries < 120 {
+                while placed < 6 && tries < 180 {
                     tries += 1;
                     let x = rng.range(3, MAP_W - 3);
                     let y = rng.range(3, MAP_H - 3);
@@ -367,9 +367,9 @@ impl Game {
             MapKind::GreatLake => {
                 // One big central sea plus a couple of inlets.
                 let c = vec2(MAP_W as f32 / 2.0, MAP_H as f32 / 2.0);
-                self.paint_blob(c.x as i32, c.y as i32, 11, Terrain::Water);
-                self.paint_blob(c.x as i32 - 6, c.y as i32 + 8, 6, Terrain::Water);
-                self.paint_blob(c.x as i32 + 8, c.y as i32 - 5, 5, Terrain::Water);
+                self.paint_blob(c.x as i32, c.y as i32, 15, Terrain::Water);
+                self.paint_blob(c.x as i32 - 9, c.y as i32 + 12, 8, Terrain::Water);
+                self.paint_blob(c.x as i32 + 12, c.y as i32 - 8, 7, Terrain::Water);
                 let mut placed = 0;
                 let mut tries = 0;
                 while placed < 2 && tries < 80 {
@@ -385,11 +385,14 @@ impl Game {
                 }
             }
             MapKind::Archipelago => {
-                for _ in 0..9 {
+                for _ in 0..14 {
                     let x = rng.range(4, MAP_W - 4);
                     let y = rng.range(4, MAP_H - 4);
                     let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
-                    if self.near_any_base(p, 10.0) {
+                    // Keep ponds well outside the base's starting ring so
+                    // they never turn the local gold/stone/berries into
+                    // unreachable islets.
+                    if self.near_any_base(p, 17.0) {
                         continue;
                     }
                     self.paint_blob(x, y, rng.range(3, 6), Terrain::Water);
@@ -461,10 +464,10 @@ impl Game {
     /// Scatters shoals of fish over the seas. Each map variant has its own mix.
     fn gen_fish(&mut self, rng: &mut Rng) {
         let (small, big) = match self.map_kind {
-            MapKind::Lakes => (10, 0),
-            MapKind::GreatLake => (12, 6),
-            MapKind::Archipelago => (16, 8),
-            MapKind::River => (10, 4),
+            MapKind::Lakes => (15, 0),
+            MapKind::GreatLake => (18, 9),
+            MapKind::Archipelago => (24, 12),
+            MapKind::River => (15, 6),
         };
         let mut water: Vec<(i32, i32)> = Vec::new();
         for y in 1..MAP_H - 1 {
@@ -546,16 +549,40 @@ impl Game {
                     self.place_resource_at(Kind::BerryBush, base + *c + *d);
                 }
             }
+            // The random gold/stone spots can overlap each other, a berry
+            // bush, or a building. Keep rolling nearby open tiles until the
+            // base has its full cluster, otherwise a mission objective (e.g.
+            // Gold Rush's 500 gold) can become impossible on that seed.
+            let mut placed_gold = 0;
             for o in &gold_spots {
-                self.place_resource_at(Kind::GoldMine, base + *o);
+                if self.place_resource_at(Kind::GoldMine, base + *o) {
+                    placed_gold += 1;
+                }
             }
+            let mut tries = 0;
+            while placed_gold < 3 && tries < 80 {
+                tries += 1;
+                if self.place_resource_at(Kind::GoldMine, base + vec2(6.5, -2.5) + rng.in_circle(2.5)) {
+                    placed_gold += 1;
+                }
+            }
+            let mut placed_stone = 0;
             for o in &stone_spots {
-                self.place_resource_at(Kind::StoneMine, base + *o);
+                if self.place_resource_at(Kind::StoneMine, base + *o) {
+                    placed_stone += 1;
+                }
+            }
+            let mut tries = 0;
+            while placed_stone < 2 && tries < 80 {
+                tries += 1;
+                if self.place_resource_at(Kind::StoneMine, base + vec2(-3.0, -7.0) + rng.in_circle(2.5)) {
+                    placed_stone += 1;
+                }
             }
         }
 
         // Forests.
-        for _ in 0..8 {
+        for _ in 0..14 {
             let c = vec2(
                 rng.range(6, MAP_W - 6) as f32,
                 rng.range(6, MAP_H - 6) as f32,
@@ -570,7 +597,7 @@ impl Game {
         }
 
         // Extra contested gold/stone in the middle.
-        for _ in 0..2 {
+        for _ in 0..3 {
             let c = vec2(
                 rng.range(20, MAP_W - 20) as f32,
                 rng.range(20, MAP_H - 20) as f32,
@@ -579,7 +606,7 @@ impl Game {
                 self.place_resource_at(Kind::GoldMine, c + rng.in_circle(1.2));
             }
         }
-        for _ in 0..2 {
+        for _ in 0..3 {
             let c = vec2(
                 rng.range(20, MAP_W - 20) as f32,
                 rng.range(20, MAP_H - 20) as f32,
@@ -600,10 +627,13 @@ impl Game {
         }
     }
 
-    fn place_resource_at(&mut self, kind: Kind, p: Vec2) {
+    fn place_resource_at(&mut self, kind: Kind, p: Vec2) -> bool {
         let t = (p.x.floor() as i32, p.y.floor() as i32);
         if self.resource_spot_ok(t) {
             self.spawn_resource(kind, vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
+            true
+        } else {
+            false
         }
     }
 
@@ -1094,6 +1124,7 @@ impl Game {
         e.task = Task::idle();
         e.path.clear();
         e.path_i = 0;
+        e.build_queue.clear();
     }
 
     fn move_unit(&mut self, i: usize, dt: f32) {
@@ -1982,37 +2013,54 @@ impl Game {
                 self.entities[fi].max_hp * (0.1 + 0.9 * self.entities[fi].build_progress);
             if self.entities[fi].build_progress >= 1.0 {
                 self.entities[fi].hp = self.entities[fi].max_hp;
-                let finished_wall = self.entities[fi].kind == Kind::Wall;
                 if self.entities[fi].owner == Some(self.player) {
                     let name = self.entities[fi].kind.name();
                     self.notify(format!("{} completed", name));
                     self.play_sfx(SfxEvent::BuildDone);
                 }
-                // A newly finished farm is immediately put to work by its builder.
-                if self.entities[fi].kind == Kind::Farm && self.entities[i].kind == Kind::Villager {
-                    let fid = self.entities[fi].id;
-                    self.entities[i].task = Task::gather(fid);
-                    self.path_unit_to_entity(i, fid);
-                    return;
-                }
-                // Wall builders carry on along the wall instead of stopping
-                // after a single segment.
-                if finished_wall {
-                    let pos = self.entities[i].pos;
-                    let owner = self.entities[i].owner;
-                    let next = self
-                        .entities
-                        .iter()
-                        .filter(|e| {
-                            !e.dead && e.kind == Kind::Wall && e.owner == owner && e.is_foundation()
-                        })
-                        .map(|e| (e.id, e.dist_to(pos)))
-                        .filter(|(_, d)| *d <= 8.0)
-                        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-                        .map(|(id, _)| id);
-                    if let Some(wid) = next {
-                        self.entities[i].task = Task::building(wid);
-                        self.path_unit_to_entity(i, wid);
+                let finished_kind = self.entities[fi].kind;
+                let finished_id = self.entities[fi].id;
+                let owner = self.entities[i].owner;
+                // A villager that finishes a building moves on to any queued
+                // construction orders, then to the nearest unfinished
+                // foundation. Walls and shift-placed buildings all benefit.
+                if self.entities[i].kind == Kind::Villager {
+                    let mut next: Option<u32> = None;
+                    while let Some(qid) = self.entities[i].build_queue.first().copied() {
+                        self.entities[i].build_queue.remove(0);
+                        let ok = self
+                            .entity(qid)
+                            .map(|e| !e.dead && e.is_foundation() && e.owner == owner)
+                            .unwrap_or(false);
+                        if ok {
+                            next = Some(qid);
+                            break;
+                        }
+                    }
+                    if next.is_none() {
+                        let pos = self.entities[i].pos;
+                        next = self
+                            .entities
+                            .iter()
+                            .filter(|e| {
+                                !e.dead
+                                    && e.owner == owner
+                                    && e.is_foundation()
+                            })
+                            .map(|e| (e.id, e.dist_to(pos)))
+                            .filter(|(_, d)| *d <= 14.0)
+                            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+                            .map(|(id, _)| id);
+                    }
+                    if let Some(nid) = next {
+                        self.entities[i].task = Task::building(nid);
+                        self.path_unit_to_entity(i, nid);
+                        return;
+                    }
+                    // A newly finished farm is immediately put to work by its builder.
+                    if finished_kind == Kind::Farm {
+                        self.entities[i].task = Task::gather(finished_id);
+                        self.path_unit_to_entity(i, finished_id);
                         return;
                     }
                 }
@@ -2323,6 +2371,9 @@ impl Game {
             }
             let offset = formation_offset(k);
             k += 1;
+            if !matches!(&cmd, Command::Build(_)) {
+                self.entities[i].build_queue.clear();
+            }
             match cmd {
                 Command::Move(dest) => {
                     let d = dest + offset;
@@ -2371,8 +2422,16 @@ impl Game {
                 }
                 Command::Build(fid) => {
                     if self.entities[i].kind == Kind::Villager {
-                        self.entities[i].task = Task::building(fid);
-                        self.path_unit_to_entity(i, fid);
+                        let busy = self.entities[i].task.kind == TaskKind::Build
+                            && self.entities[i].task.target != Some(fid);
+                        if busy {
+                            if !self.entities[i].build_queue.contains(&fid) {
+                                self.entities[i].build_queue.push(fid);
+                            }
+                        } else {
+                            self.entities[i].task = Task::building(fid);
+                            self.path_unit_to_entity(i, fid);
+                        }
                         applied = true;
                     }
                 }
@@ -2430,7 +2489,13 @@ impl Game {
                         // Soldiers path to the nearest shore rather than to the
                         // hull itself, which sits out on the water.
                         let ship_pos = self.entity(tid).map(|t| t.pos).unwrap_or(Vec2::ZERO);
-                        match self.land_spots_near(ship_pos, 1, 8).first().copied() {
+                        let spots = self.land_spots_near(ship_pos, 24, 8);
+                        let shore = spots.into_iter().min_by(|a, b| {
+                            a.distance_squared(ship_pos)
+                                .partial_cmp(&b.distance_squared(ship_pos))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        match shore {
                             Some(shore) => {
                                 self.path_unit_to_point(i, shore);
                             }
@@ -3036,6 +3101,18 @@ impl Game {
     pub fn load_from_file(path: &str) -> Result<Game, String> {
         let data = crate::storage::read_file(path)?;
         let mut g: Game = serde_json::from_str(&data).map_err(|e| format!("parse: {e}"))?;
+        // Saves made before the map was resized (or otherwise inconsistent)
+        // cannot be loaded into the current grid; refuse them cleanly instead
+        // of indexing out of bounds while rebuilding visibility.
+        let tiles = (MAP_W * MAP_H) as usize;
+        if g.map.w != MAP_W
+            || g.map.h != MAP_H
+            || g.map.terrain.len() != tiles
+            || g.explored.len() != tiles
+            || g.ford.len() != tiles
+        {
+            return Err("save was made for a different map size".to_string());
+        }
         if g.ais.is_empty() {
             for (i, p) in g.players.iter().enumerate() {
                 if p.is_ai {
@@ -3079,8 +3156,10 @@ impl Game {
                                 .unwrap_or_else(|| "Campaign".to_string()),
                             None => "Skirmish".to_string(),
                         };
+                        let is_auto = shown.contains("-auto-");
+                        let auto = if is_auto { "AUTO  /  " } else { "" };
                         SaveEntry {
-                            summary: format!("{mission}  /  {}", format_time(g.time)),
+                            summary: format!("{auto}{mission}  /  {}", format_time(g.time)),
                             detail: format!("saved {ago}  /  {shown}"),
                             path,
                         }
@@ -3178,17 +3257,17 @@ fn base_positions(n: usize) -> Vec<Vec2> {
     match n {
         // Classic duel: opposite corners.
         0 | 1 | 2 => {
-            let p0 = vec2(10.5, 51.5);
+            let p0 = vec2(15.5, 77.5);
             vec![p0, mirror(p0)]
         }
         // Three players: a triangle.
-        3 => vec![vec2(14.5, 50.5), vec2(49.5, 50.5), vec2(32.0, 13.5)],
+        3 => vec![vec2(21.5, 76.5), vec2(73.5, 76.5), vec2(48.5, 20.5)],
         // Four players: one per corner.
         _ => vec![
-            vec2(13.5, 50.5),
-            vec2(50.5, 50.5),
-            vec2(50.5, 13.5),
-            vec2(13.5, 13.5),
+            vec2(20.5, 76.5),
+            vec2(75.5, 76.5),
+            vec2(75.5, 19.5),
+            vec2(20.5, 19.5),
         ],
     }
 }
@@ -3995,6 +4074,26 @@ mod tests {
     }
 
     #[test]
+    fn builder_continues_to_queued_buildings() {
+        let mut g = Game::new(13);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let tile1 = g.find_spot_near(Kind::House, tc_pos).unwrap();
+        let h1 = g.place_building(Kind::House, 0, tile1).unwrap();
+        let tile2 = g.find_spot_near(Kind::House, tc_pos).unwrap();
+        let h2 = g.place_building(Kind::House, 0, tile2).unwrap();
+        assert_ne!(h1, h2);
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Build(h1), 0);
+        g.issue_command(&[v], Command::Build(h2), 0);
+        step(&mut g, 60.0);
+        assert!(g.entity(h1).map(|e| e.is_complete_building()).unwrap_or(false), "first house never finished");
+        assert!(g.entity(h2).map(|e| e.is_complete_building()).unwrap_or(false), "second queued house never finished");
+        assert!(g.entity(v).unwrap().build_queue.is_empty());
+    }
+
+    #[test]
     fn walls_enclose_and_gates_let_units_through() {
         let mut g = Game::new(14);
         let c = g.bases[0];
@@ -4176,8 +4275,42 @@ mod tests {
     }
 
     #[test]
+    fn mission_three_always_has_enough_reachable_gold() {
+        for seed in 0..24u64 {
+            let g = Game::new_level_with_seed(2, seed);
+            let base_t = g.nearest_walkable_tile(g.bases[0]).unwrap();
+            let mut reachable = 0u32;
+            for e in g.entities.iter().filter(|e| e.kind == Kind::GoldMine && !e.dead) {
+                if e.pos.distance(g.bases[0]) > 14.0 {
+                    continue;
+                }
+                let Some(t) = g.nearest_walkable_tile(e.pos) else { continue };
+                if g.map.find_path(&g.blocked, base_t, t).is_some() {
+                    reachable += resource_amount(e.kind);
+                }
+            }
+            assert!(
+                reachable >= 600,
+                "seed {seed}: only {reachable} local gold reachable, Gold Rush needs 500"
+            );
+        }
+    }
+
+    #[test]
     fn loading_a_missing_file_errors() {
         assert!(Game::load_from_file("definitely_not_a_save.json").is_err());
+    }
+
+    #[test]
+    fn saves_from_an_older_map_size_are_rejected() {
+        let g = Game::new(7);
+        let mut v = serde_json::to_value(&g).unwrap();
+        v["map"]["w"] = serde_json::json!(64);
+        v["map"]["h"] = serde_json::json!(64);
+        let path = format!("savegame-test-oldsize-{}.json", std::process::id());
+        crate::storage::write_file(&path, &serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(Game::load_from_file(&path).is_err());
+        crate::storage::remove_file(&path);
     }
 
     #[test]

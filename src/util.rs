@@ -3,8 +3,8 @@
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const MAP_W: i32 = 64;
-pub const MAP_H: i32 = 64;
+pub const MAP_W: i32 = 96;
+pub const MAP_H: i32 = 96;
 
 /// Wall-clock seconds since the process started.
 /// Browsers (wasm) have no OS clock exposed to std, so use macroquad's timer there.
