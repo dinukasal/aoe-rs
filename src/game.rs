@@ -4071,6 +4071,20 @@ mod tests {
         let task = g.entity(v).unwrap().task;
         assert_eq!(task.kind, TaskKind::Gather, "builder did not start farming");
         assert_eq!(task.target, Some(farm));
+        // Keep simulating: the new farmer must harvest and bank the food.
+        let before = g.players[0].resources[Res::Food.idx()];
+        let mut t = 0.0;
+        while t < 60.0 {
+            g.update(1.0 / 30.0);
+            t += 1.0 / 30.0;
+            if g.players[0].resources[Res::Food.idx()] > before {
+                break;
+            }
+        }
+        assert!(
+            g.players[0].resources[Res::Food.idx()] > before,
+            "builder did not harvest and deliver food from the completed farm"
+        );
     }
 
     #[test]
