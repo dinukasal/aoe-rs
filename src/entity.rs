@@ -863,6 +863,17 @@ impl Entity {
         self.kind.is_building() && self.build_progress < 1.0
     }
 
+    /// Unit vector toward the next path waypoint, if the entity is walking.
+    pub fn path_dir(&self) -> Option<Vec2> {
+        let target = *self.path.get(self.path_i)?;
+        let d = target - self.pos;
+        if d.length_squared() > 0.0001 {
+            Some(d.normalize())
+        } else {
+            None
+        }
+    }
+
     pub fn footprint_min(&self) -> Vec2 {
         let (w, h) = stats(self.kind).foot;
         self.pos - vec2(w as f32 / 2.0, h as f32 / 2.0)

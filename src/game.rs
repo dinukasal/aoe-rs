@@ -1189,6 +1189,12 @@ impl Game {
             self.map.find_path(grid, st, gt).map(|mut path| {
                 if !start_walkable {
                     path.insert(0, vec2(st.0 as f32 + 0.5, st.1 as f32 + 0.5));
+                } else if path.is_empty() {
+                    // Already on the goal tile: still walk to its centre. The
+                    // unit may have been shoved to the tile's edge by unit
+                    // separation, and standing there can leave it just out of
+                    // reach of what it wants to gather or drop at.
+                    path.push(vec2(gt.0 as f32 + 0.5, gt.1 as f32 + 0.5));
                 }
                 path
             })
@@ -1858,10 +1864,24 @@ impl Game {
                     && res.map_or(true, |r| e.kind.resource() == Some(r))
             })
             .map(|e| (e.id, e.pos.distance_squared(pos)))
-            .filter(|(_, d)| *d <= 16.0 * 16.0)
             .collect();
         candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-        for (tid, _) in candidates {
+        // Try nearby nodes first. Once the local patch is exhausted, walk to
+        // the nearest matching node anywhere rather than going idle: a
+        // villager sent to a berry cluster should keep working after it runs
+        // dry, not stop because the next cluster is more than 16 tiles away.
+        let (near, far): (Vec<_>, Vec<_>) =
+            candidates.into_iter().partition(|(_, d)| *d <= 16.0 * 16.0);
+        // Far fallback: land work before swimming for it, so villagers don't
+        // abandon the berry patch to net a shoal across the map.
+        let (far_land, far_water): (Vec<_>, Vec<_>) = far.into_iter().partition(|(tid, _)| {
+            !self
+                .entity(*tid)
+                .map(|e| e.kind.is_fish())
+                .unwrap_or(false)
+        });
+        let far_ordered = far_land.into_iter().chain(far_water);
+        for (tid, _) in near.into_iter().chain(far_ordered.take(6)) {
             if self.path_unit_to_entity(i, tid) {
                 self.entities[i].task = Task::gather(tid);
                 return;
@@ -2874,26 +2894,28 @@ impl Game {
     fn separate_units(&mut self) {
         let n = self.entities.len();
         for a in 0..n {
-            let (pa, ra, ua, ka) = {
+            let (pa, ra, ua, ka, wa) = {
                 let e = &self.entities[a];
                 (
                     e.pos,
                     stats(e.kind).radius,
                     e.kind.is_unit() && !e.dead && e.aboard.is_none(),
                     e.kind,
+                    e.path_dir(),
                 )
             };
             if !ua {
                 continue;
             }
             for b in a + 1..n {
-                let (pb, rb, ub, kb) = {
+                let (pb, rb, ub, kb, wb) = {
                     let e = &self.entities[b];
                     (
                         e.pos,
                         stats(e.kind).radius,
                         e.kind.is_unit() && !e.dead && e.aboard.is_none(),
                         e.kind,
+                        e.path_dir(),
                     )
                 };
                 if !ub {
@@ -2907,10 +2929,15 @@ impl Game {
                     let dir = delta / dist;
                     let na = pa - dir * push;
                     let nb = pb + dir * push;
-                    if self.tile_walkable_for(ka, na) {
+                    // Never shove a walker backwards along its path: a crowd
+                    // pushing everyone back the way they came is how groups
+                    // of villagers deadlock in place and stop working.
+                    let ok_a = wa.map_or(true, |w| (na - pa).dot(w) >= 0.0);
+                    let ok_b = wb.map_or(true, |w| (nb - pb).dot(w) >= 0.0);
+                    if ok_a && self.tile_walkable_for(ka, na) {
                         self.entities[a].pos = na;
                     }
-                    if self.tile_walkable_for(kb, nb) {
+                    if ok_b && self.tile_walkable_for(kb, nb) {
                         self.entities[b].pos = nb;
                     }
                 } else if dist <= 0.0001 {
@@ -4623,6 +4650,62 @@ mod tests {
         }
         g.update(1.0 / 30.0);
         assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn berry_patch_keeps_three_villagers_working() {
+        // Three villagers on one berry patch used to deadlock: crowd
+        // separation cancelled their movement, and units standing on the
+        // edge of the goal tile never walked to its centre.
+        let mut g = Game::new(14);
+        let vs = g.units_of(0, Kind::Villager);
+        let vpos = g.entity(vs[0]).unwrap().pos;
+        let bush = g
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::BerryBush && !e.dead)
+            .min_by(|a, b| {
+                a.pos
+                    .distance(vpos)
+                    .partial_cmp(&b.pos.distance(vpos))
+                    .unwrap()
+            })
+            .map(|e| e.id)
+            .unwrap();
+        let food0 = g.players[0].resources[Res::Food.idx()];
+        g.issue_command(&vs, Command::Gather(bush), 0);
+        step(&mut g, 200.0);
+        let gained = g.players[0].resources[Res::Food.idx()] - food0;
+        // Before the fix the crew managed ~260 food and then froze for the
+        // rest of the match.
+        assert!(gained >= 800, "villagers stopped harvesting berries (gained {gained})");
+        let bushes_left = g
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::BerryBush && !e.dead && e.amount > 0)
+            .count();
+        assert_eq!(bushes_left, 0, "berry patch was not finished");
+    }
+
+    #[test]
+    fn unit_still_walks_to_goal_tile_centre() {
+        // A unit shoved to the edge of the goal tile by separation must still
+        // walk to the tile centre instead of considering itself arrived.
+        let mut g = Game::new(3);
+        let t = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let v = g.spawn_unit(
+            Kind::Villager,
+            0,
+            vec2(t.0 as f32 + 0.05, t.1 as f32 + 0.05),
+        );
+        let i = g.index_of(v).unwrap();
+        assert!(g.set_path_to_tile(i, t));
+        let e = g.entity(v).unwrap();
+        assert_eq!(
+            e.path.last().copied(),
+            Some(vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5)),
+            "unit on the goal tile got an empty path"
+        );
     }
 
     #[test]
