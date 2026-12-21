@@ -101,7 +101,7 @@ Choose **CAMPAIGN** on the title screen. Winning a mission unlocks the next one;
 | 5 | Imperial Ambition | Crush the red capital |
 | 6 | Last Stand | Survive 7 minutes with two Town Centers |
 
-**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands), the number of computer opponents (1, 2 or 3) and an opponent difficulty (easy, medium or hard), then starts a match with the standard rules instead.
+**SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands) or a Random Map, the number of computer opponents (1, 2 or 3) and an opponent difficulty (easy, medium or hard), then starts a match with the standard rules instead.
 
 ## Architecture
 
@@ -127,7 +127,7 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-82 tests cover pathfinding, world generation, long rivers linking every base region for warships, farm builders auto-harvesting their new field, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, transport boarding/unloading and capacity, the War Galleon's size, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
+83 tests cover pathfinding, world generation, long rivers linking every base region for warships, farm builders auto-harvesting their new field, tall-building click picking, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, transport boarding/unloading and capacity, the War Galleon's size, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
 
 ## Prior art
 

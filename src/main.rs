@@ -25,7 +25,7 @@ use ui::{
     EscapeChoice, EscapeView, LevelChoice, MapChoice, MenuChoice, OutcomeChoice, SavesChoice,
     SettingsChoice, UiAction,
 };
-use util::{Camera, MAP_H, MAP_W};
+use util::{Camera, MAP_H, MAP_W, Rng};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -261,6 +261,21 @@ async fn main() {
                     sfx.play(SfxEvent::Click);
                     game = Game::new_with_opponents(random_seed(), kind, opponents);
                     game.set_ai_difficulty(difficulty);
+                    cam = Camera::new();
+                    cam.center = game.bases[0];
+                    drag_start = None;
+                    attack_move = false;
+                    screen = Screen::Playing;
+                }
+                MapChoice::Random => {
+                    sfx.play(SfxEvent::Click);
+                    let seed = random_seed();
+                    let mut rng = Rng::new(seed ^ 0xA5A5_5A5A_C3C3_3C3C);
+                    let kind =
+                        game::MapKind::ALL[rng.range(0, game::MapKind::ALL.len() as i32) as usize];
+                    game = Game::new_with_opponents(seed, kind, opponents);
+                    game.set_ai_difficulty(difficulty);
+                    game.notify(format!("Map: {}", kind.name()));
                     cam = Camera::new();
                     cam.center = game.bases[0];
                     drag_start = None;

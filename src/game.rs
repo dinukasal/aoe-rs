@@ -9,7 +9,7 @@ use crate::levels::{LEVELS, Objective};
 use crate::map::{GameMap, Terrain};
 use crate::player::Player;
 use crate::sfx::SfxEvent;
-use crate::util::{Camera, MAP_H, MAP_W, Rng, format_time};
+use crate::util::{Camera, MAP_H, MAP_W, Rng, TILE_H, TILE_W, format_time};
 
 pub const CARRY_CAP: u32 = 10;
 pub const MAX_POP: u32 = 100;
@@ -2840,6 +2840,7 @@ impl Game {
     pub fn pick(&self, world: Vec2, cam: &Camera, mouse: Vec2) -> Option<u32> {
         let mut best_unit: Option<(f32, u32)> = None;
         let mut best_obj: Option<(f32, u32)> = None;
+        let mut inside_obj: Option<(f32, u32)> = None;
         for e in &self.entities {
             if e.dead {
                 continue;
@@ -2859,19 +2860,37 @@ impl Game {
             } else {
                 let min = e.footprint_min();
                 let max = e.footprint_max();
-                if world.x >= min.x - 0.2
+                let world_hit = world.x >= min.x - 0.2
                     && world.x <= max.x + 0.2
                     && world.y >= min.y - 0.2
-                    && world.y <= max.y + 0.2
-                {
+                    && world.y <= max.y + 0.2;
+                // Tall buildings are drawn well above their ground footprint,
+                // so also hit-test the vertical prism of their sprite. Without
+                // this, clicking the visible body of a Town Center misses it.
+                let sprite_hit = e.kind.is_building() && building_sprite_hit(e, cam, mouse);
+                if world_hit || sprite_hit {
                     let depth = e.pos.x + e.pos.y;
                     if best_obj.map_or(true, |(bd, _)| depth > bd) {
                         best_obj = Some((depth, e.id));
                     }
+                    let strict_world = world.x >= min.x
+                        && world.x <= max.x
+                        && world.y >= min.y
+                        && world.y <= max.y;
+                    if (strict_world || sprite_hit) && inside_obj.map_or(true, |(bd, _)| depth > bd) {
+                        inside_obj = Some((depth, e.id));
+                    }
                 }
             }
         }
-        best_unit.map(|(_, id)| id).or(best_obj.map(|(_, id)| id))
+        // A building or resource tile under the cursor wins over units that
+        // merely overlap it on screen. Units cannot stand inside footprints,
+        // so this makes large buildings like a Town Center easy to click for
+        // selection and right-click repairs even when villagers mill around.
+        inside_obj
+            .map(|(_, id)| id)
+            .or_else(|| best_unit.map(|(_, id)| id))
+            .or_else(|| best_obj.map(|(_, id)| id))
     }
 
     pub fn visible_at_pos(&self, p: Vec2) -> bool {
@@ -3442,6 +3461,44 @@ fn vec2_zero() -> Vec2 {
     Vec2::ZERO
 }
 
+/// Approximate pixel height of a building's rendered walls, roof and banner.
+fn building_pick_height(kind: Kind) -> f32 {
+    match kind {
+        Kind::House => 60.0,
+        Kind::Barracks => 72.0,
+        Kind::TownCenter => 100.0,
+        Kind::Temple => 84.0,
+        Kind::WatchTower => 124.0,
+        Kind::Dock => 46.0,
+        Kind::Farm => 28.0,
+        Kind::Wall | Kind::Gate => 40.0,
+        _ => 50.0,
+    }
+}
+
+/// Screen-space hit test for a building drawn above its ground footprint.
+fn building_sprite_hit(e: &Entity, cam: &Camera, mouse: Vec2) -> bool {
+    let min = e.footprint_min();
+    let max = e.footprint_max();
+    let w = max.x - min.x;
+    let h = max.y - min.y;
+    let z = cam.zoom;
+    let c = cam.world_to_screen(e.pos);
+    let rx = ((w + h) * 0.5 * TILE_W * 0.5 * z).max(1.0);
+    let ry = ((w + h) * 0.5 * TILE_H * 0.5 * z).max(1.0);
+    let dx = (mouse.x - c.x).abs();
+    let budget = 1.0 - dx / rx;
+    if budget <= 0.0 {
+        return false;
+    }
+    // The mouse can point at any height along the building's vertical prism:
+    // equivalent ground points are mouse.y + hgt for hgt in [0, height_px].
+    let height_px = building_pick_height(e.kind) * z;
+    let diamond_low = c.y - budget * ry;
+    let diamond_high = c.y + budget * ry;
+    mouse.y + height_px >= diamond_low && mouse.y <= diamond_high
+}
+
 fn formation_offset(k: usize) -> Vec2 {
     if k == 0 {
         return Vec2::ZERO;
@@ -3672,6 +3729,25 @@ mod tests {
         assert!(hp > 100.0, "no repair happened before the wood ran out");
         assert!(hp < 550.0, "repair continued without wood: {hp}");
         assert_eq!(g.players[0].resources[Res::Wood.idx()], 0);
+    }
+
+    #[test]
+    fn pick_hits_a_tall_town_center_by_its_visible_roof() {
+        let g = Game::new(23);
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let mut cam = Camera::new();
+        cam.center = tc_pos;
+        let base = cam.world_to_screen(tc_pos);
+        // Click well above the ground tile, on the visible wall/roof body.
+        let mouse = vec2(base.x, base.y - 55.0);
+        assert_eq!(
+            g.pick(tc_pos, &cam, mouse),
+            Some(tc),
+            "clicking the Town Center sprite should pick the building"
+        );
+        // The same building can still be hit by its ground footprint.
+        assert_eq!(g.pick(tc_pos, &cam, base), Some(tc));
     }
 
     #[test]

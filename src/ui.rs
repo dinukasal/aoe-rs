@@ -61,6 +61,7 @@ pub enum MapChoice {
     Difficulty(Difficulty),
     Opponents(u32),
     Start(MapKind),
+    Random,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1870,9 +1871,16 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
     let x0 = (w - panel_w) / 2.0;
     let top = if phone { 96.0 } else { h * 0.20 };
     let controls_h = if phone { 140.0 } else { 128.0 };
-    let row_h = ((h - top - controls_h) / MapKind::ALL.len() as f32).min(96.0);
+    let entries: Vec<(&str, &str, MapChoice)> = std::iter::once((
+        "Random Map",
+        "Surprise me: a random map is picked for this skirmish.",
+        MapChoice::Random,
+    ))
+    .chain(MapKind::ALL.iter().map(|k| (k.name(), k.desc(), MapChoice::Start(*k))))
+    .collect();
+    let row_h = ((h - top - controls_h) / entries.len() as f32).min(96.0);
 
-    for (i, kind) in MapKind::ALL.iter().enumerate() {
+    for (i, (name, desc, choice)) in entries.iter().enumerate() {
         let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 8.0);
         let hover = contains(r, mouse);
         draw_rectangle(
@@ -1904,10 +1912,10 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
         let label_size = (r.h * 0.2).clamp(8.0, 15.0);
         let lw = measure_text(label, None, label_size as u16, 1.0).width;
         let max_text = r.w - 52.0 - lw - 20.0;
-        draw_text(kind.name(), r.x + 14.0, r.y + r.h * 0.45, name_size, parchment());
-        let desc_size = fit_text_size(kind.desc(), max_text, desc_size, 6.0);
+        draw_text(name, r.x + 14.0, r.y + r.h * 0.45, name_size, parchment());
+        let desc_size = fit_text_size(desc, max_text, desc_size, 6.0);
         draw_text(
-            kind.desc(),
+            desc,
             r.x + 14.0,
             r.y + r.h * 0.8,
             desc_size,
@@ -1921,7 +1929,7 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
             Color::new(0.6, 0.85, 0.5, 1.0),
         );
         if hover && clicked {
-            return MapChoice::Start(*kind);
+            return *choice;
         }
     }
 
