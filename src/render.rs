@@ -1366,11 +1366,11 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
     let galleon = e.kind == Kind::Galleon;
     let transport = e.kind.is_transport();
     let scale = if galleon {
-        1.9
+        2.45
     } else if transport {
-        1.4
+        1.45
     } else if warship {
-        1.25
+        1.65
     } else {
         0.95
     };
@@ -1425,9 +1425,9 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
 
     // Mast and sail.
     let mast_h = if galleon {
-        32.0
+        42.0
     } else if warship {
-        22.0
+        30.0
     } else if transport {
         18.0
     } else {
@@ -1462,21 +1462,24 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
         // A little archer platform and a shield at the prow.
         draw_rectangle(
             c.x - hl * 0.5,
-            c.y - hh - 5.0 * z,
-            6.0 * z,
-            4.0 * z,
+            c.y - hh - 5.0 * z * scale,
+            6.0 * z * scale,
+            4.0 * z * scale,
             Color::new(0.50, 0.36, 0.20, 1.0),
         );
-        draw_circle(c.x + hl * 0.55, c.y - hh * 0.2, 3.5 * z, shade(col, 0.9));
-        draw_circle_lines(c.x + hl * 0.55, c.y - hh * 0.2, 3.5 * z, 1.0, gold());
+        let shield_r = 3.5 * z * scale;
+        draw_circle(c.x + hl * 0.55, c.y - hh * 0.2, shield_r, shade(col, 0.9));
+        draw_circle_lines(c.x + hl * 0.55, c.y - hh * 0.2, shield_r, 1.0, gold());
         // Oars.
-        let oars = if galleon { 5 } else { 3 };
+        let oars = if galleon { 6 } else { 4 };
+        let span = hl * 1.35;
         for k in 0..oars {
-            let ox = c.x - 6.0 * z + k as f32 * 6.0 * z;
+            let ox = c.x - span * 0.5
+                + k as f32 * span / (oars as f32 - 1.0).max(1.0);
             draw_line(
                 ox,
                 c.y + hh * 0.4,
-                ox - 3.0 * z,
+                ox - 3.0 * z * scale,
                 c.y + hh * 1.6,
                 1.0 * z,
                 Color::new(0.35, 0.26, 0.15, 1.0),
@@ -1484,27 +1487,28 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
         }
         if galleon {
             // A second mast and a stern castle mark the flagship.
+            let mast2_h = 26.0 * z * scale;
             draw_line(
                 c.x - hl * 0.45,
                 c.y - hh * 0.3,
                 c.x - hl * 0.45,
-                c.y - 18.0 * z,
+                c.y - mast2_h,
                 1.4 * z,
                 Color::new(0.30, 0.22, 0.12, 1.0),
             );
             fill_poly(
                 &[
-                    vec2(c.x - hl * 0.45, c.y - 17.0 * z),
-                    vec2(c.x - hl * 0.45 + 8.0 * z, c.y - 12.0 * z),
-                    vec2(c.x - hl * 0.45, c.y - 8.0 * z),
+                    vec2(c.x - hl * 0.45, c.y - mast2_h + 1.0 * z),
+                    vec2(c.x - hl * 0.45 + 8.0 * z * scale, c.y - mast2_h + 6.0 * z),
+                    vec2(c.x - hl * 0.45, c.y - hh * 1.4),
                 ],
                 shade(col, 1.1),
             );
             draw_rectangle(
                 c.x + hl * 0.35,
-                c.y - hh - 9.0 * z,
-                9.0 * z,
-                6.0 * z,
+                c.y - hh - 9.0 * z * scale,
+                9.0 * z * scale,
+                6.0 * z * scale,
                 Color::new(0.55, 0.40, 0.22, 1.0),
             );
         }
@@ -1560,7 +1564,7 @@ fn draw_boat(g: &Game, cam: &IsoCamera, e: &Entity) {
         }
     }
 
-    draw_hp_bar(e, s, z, selected, 34.0 * z);
+    draw_hp_bar(e, s, z, selected, 34.0 * z * scale);
 }
 
 fn draw_hp_bar(e: &Entity, s: Vec2, z: f32, selected: bool, height: f32) {

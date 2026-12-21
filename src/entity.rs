@@ -547,7 +547,7 @@ pub fn stats(kind: Kind) -> Stats {
         Kind::WarShip => Stats {
             name: "War Galley",
             hp: 240.0,
-            radius: 0.5,
+            radius: 0.62,
             speed: 2.6,
             attack: 7.0,
             range: 6.0,
@@ -562,7 +562,7 @@ pub fn stats(kind: Kind) -> Stats {
         Kind::Galleon => Stats {
             name: "War Galleon",
             hp: 520.0,
-            radius: 0.85,
+            radius: 1.05,
             speed: 2.2,
             attack: 20.0,
             range: 8.0,

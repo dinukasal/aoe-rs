@@ -1925,8 +1925,11 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
         }
     }
 
+    // Bottom controls are stacked with fixed gaps so the opponent count,
+    // difficulty picker and Back button never overlap on any window size.
+    let diff_top = if phone { h - 80.0 } else { h - 96.0 };
+    let oy = diff_top - 50.0;
     // Opponent count picker.
-    let oy = if phone { h - 136.0 } else { h - 104.0 };
     center_text("Computer opponents", w / 2.0, oy, 14.0, gray());
     let ow = 56.0;
     let oh = 28.0;
@@ -1984,7 +1987,7 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
     let dh = 34.0;
     let dx = (w - (dw * n + dgap * (n - 1.0))) / 2.0;
     for (i, d) in Difficulty::ALL.iter().enumerate() {
-        let r = Rect::new(dx + i as f32 * (dw + dgap), h - 76.0, dw, dh);
+        let r = Rect::new(dx + i as f32 * (dw + dgap), diff_top, dw, dh);
         let hover = contains(r, mouse);
         let sel = *d == selected_diff;
         draw_rectangle(
@@ -2030,6 +2033,7 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
     } else {
         Rect::new(x0, h - 52.0, 130.0, 34.0)
     };
+    // (Back sits below the difficulty row; diff_top leaves at least a gap.)
     if small_text_button(back, "< BACK", mouse, clicked) {
         return MapChoice::Back;
     }

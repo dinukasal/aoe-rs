@@ -99,7 +99,7 @@ impl MapKind {
             MapKind::GreatLake => "A vast central sea: rich tuna waters, open shores.",
             MapKind::Archipelago => "Scattered islands and deep channels teeming with fish.",
             MapKind::River => {
-                "A wide river cuts the land in two; a ford links the banks and the waters teem with shoals."
+                "A long winding river cuts across the land, with branches reaching every region; a ford links the banks and the waters teem with shoals."
             }
         }
     }
@@ -405,22 +405,17 @@ impl Game {
                 }
             }
             MapKind::River => {
-                // A wide river across the middle. It runs full width so it
-                // really separates the banks, but stays well clear of the
-                // starting bases (which sit near the corners) so clearing
-                // their starting areas never punches holes in the sea.
-                for x in 0..MAP_W {
-                    let t = x as f32 / MAP_W as f32;
-                    let center = MAP_H as f32 * 0.5 + (t * std::f32::consts::TAU).sin() * 2.0;
-                    let half = 3.0 + (t * std::f32::consts::PI * 3.0).sin().abs() * 2.0;
-                    for y in (center - half).floor() as i32..=(center + half).ceil() as i32 {
-                        if (y as f32 + 0.5 - center).abs() <= half {
-                            self.map.set(x, y, Terrain::Water);
-                        }
-                    }
-                }
+                // The long river network below replaces the old central
+                // strip: it winds from one edge to the other and branches
+                // out to every corner so ships can reach every region.
             }
         }
+
+        // Every map gets a long, winding river network. It crosses the whole
+        // board, sends tributaries to the top and bottom edges, and reaches
+        // toward every starting base, so warships can sail between regions
+        // (and threaten the enemy's shore) on every map and campaign level.
+        self.carve_river_network();
 
         // Flat, clear starting areas.
         for b in self.bases.clone() {
@@ -724,11 +719,11 @@ impl Game {
                         self.entities.retain(|e| {
                             !(e.kind.is_resource() && e.pos.floor() == vec2(cx as f32, cy as f32))
                         });
-                    } else {
+                    } else if dx == 0 && dy == 0 {
+                        // Only touch the corridor's own land tile; clearing
+                        // the wide plus-shaped brush here would delete nearby
+                        // mines and berry bushes that the route avoided.
                         self.map.set(cx, cy, Terrain::Grass);
-                        self.entities.retain(|e| {
-                            !(e.kind.is_resource() && e.pos.floor() == vec2(cx as f32, cy as f32))
-                        });
                     }
                 }
             }
@@ -783,6 +778,136 @@ impl Game {
                 if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r {
                     self.map.set(x, y, t);
                 }
+            }
+        }
+    }
+
+    /// Half-width of the carved rivers, in tiles. Wide enough for the largest
+    /// warships to turn around and pass each other.
+    const RIVER_HALF: f32 = 2.6;
+    /// Rivers never carve into this radius around a starting base, so the
+    /// clear starting area stays intact and a shoreline remains for a Dock.
+    const BASE_WATER_CLEARANCE: f32 = 5.8;
+
+    /// Carves a circular brush of water along a polyline. Tiles inside the
+    /// starting bases' clearing radius are left untouched.
+    fn carve_water_polyline(&mut self, points: &[Vec2]) {
+        if points.len() < 2 {
+            return;
+        }
+        let r = Self::RIVER_HALF.ceil() as i32;
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let steps = (a.distance(b) * 2.0).ceil().max(1.0) as i32;
+            for k in 0..=steps {
+                let p = a.lerp(b, k as f32 / steps as f32);
+                let cx = p.x.floor() as i32;
+                let cy = p.y.floor() as i32;
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if (dx * dx + dy * dy) as f32 > Self::RIVER_HALF * Self::RIVER_HALF {
+                            continue;
+                        }
+                        let x = cx + dx;
+                        let y = cy + dy;
+                        if !self.map.in_bounds(x, y) {
+                            continue;
+                        }
+                        let tile = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                        if self
+                            .bases
+                            .iter()
+                            .any(|base| tile.distance(*base) < Self::BASE_WATER_CLEARANCE)
+                        {
+                            continue;
+                        }
+                        self.map.set(x, y, Terrain::Water);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Connects two points with a water channel, routing around the starting
+    /// bases so the brush never cuts into a base's cleared area.
+    fn carve_water_channel(&mut self, from: Vec2, to: Vec2) {
+        let guard_r = Self::RIVER_HALF + Self::BASE_WATER_CLEARANCE;
+        let mut guard = vec![false; (MAP_W * MAP_H) as usize];
+        for y in 0..MAP_H {
+            for x in 0..MAP_W {
+                let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                if self.bases.iter().any(|b| p.distance(*b) < guard_r) {
+                    guard[(y * MAP_W + x) as usize] = true;
+                }
+            }
+        }
+        let s = (
+            (from.x.floor() as i32).clamp(0, MAP_W - 1),
+            (from.y.floor() as i32).clamp(0, MAP_H - 1),
+        );
+        let g = (
+            (to.x.floor() as i32).clamp(0, MAP_W - 1),
+            (to.y.floor() as i32).clamp(0, MAP_H - 1),
+        );
+        let start_blocked = guard[(s.1 * MAP_W + s.0) as usize];
+        let goal_blocked = guard[(g.1 * MAP_W + g.0) as usize];
+        if !start_blocked && !goal_blocked {
+            if let Some(path) = self.map.find_path(&guard, s, g) {
+                let mut poly = vec![vec2(s.0 as f32 + 0.5, s.1 as f32 + 0.5)];
+                poly.extend(path);
+                self.carve_water_polyline(&poly);
+                return;
+            }
+        }
+        self.carve_water_polyline(&[from, to]);
+    }
+
+    /// The centerline of the main river: a winding diagonal crossing the map
+    /// from the left edge to the right edge, kept clear of base clearings.
+    fn main_river_y(x: f32) -> f32 {
+        let t = x / (MAP_W - 1) as f32;
+        let line = 72.0 - 0.5 * x;
+        let wave = (t * std::f32::consts::TAU).sin() * 2.0;
+        line + wave
+    }
+
+    fn carve_river_network(&mut self) {
+        // Main river: full width, longer than a straight crossing because of
+        // its diagonal course and gentle S-bend.
+        let mut main_pts = Vec::new();
+        let mut x = -4.0;
+        while x <= MAP_W as f32 + 4.0 {
+            main_pts.push(vec2(x, Self::main_river_y(x)));
+            x += 2.0;
+        }
+        self.carve_water_polyline(&main_pts);
+
+        // Long tributaries reach the top and bottom edges, doubling the
+        // navigable length and opening the other two quarters of the map.
+        let nearest_main = |p: Vec2| -> Vec2 {
+            *main_pts
+                .iter()
+                .min_by(|a, b| {
+                    a.distance_squared(p)
+                        .partial_cmp(&b.distance_squared(p))
+                        .unwrap()
+                })
+                .unwrap()
+        };
+        let top_target = vec2(MAP_W as f32 * 0.28, 1.0);
+        let bottom_target = vec2(MAP_W as f32 * 0.72, MAP_H as f32 - 2.0);
+        self.carve_water_channel(nearest_main(top_target), top_target);
+        self.carve_water_channel(nearest_main(bottom_target), bottom_target);
+
+        // A short inlet toward every base puts navigable water within
+        // striking distance of each starting region.
+        for base in self.bases.clone() {
+            let anchor = nearest_main(base);
+            let d = anchor.distance(base);
+            if d > 9.0 {
+                let dir = (anchor - base).normalize_or_zero();
+                let mouth = base + dir * 9.0;
+                self.carve_water_channel(anchor, mouth);
             }
         }
     }
@@ -2057,6 +2182,14 @@ impl Game {
                             break;
                         }
                     }
+                    // A newly finished farm is immediately put to work by its
+                    // builder, before it wanders off to some unrelated nearby
+                    // foundation. Explicit shift-queued orders still win.
+                    if next.is_none() && finished_kind == Kind::Farm {
+                        self.entities[i].task = Task::gather(finished_id);
+                        self.path_unit_to_entity(i, finished_id);
+                        return;
+                    }
                     if next.is_none() {
                         let pos = self.entities[i].pos;
                         next = self
@@ -2075,12 +2208,6 @@ impl Game {
                     if let Some(nid) = next {
                         self.entities[i].task = Task::building(nid);
                         self.path_unit_to_entity(i, nid);
-                        return;
-                    }
-                    // A newly finished farm is immediately put to work by its builder.
-                    if finished_kind == Kind::Farm {
-                        self.entities[i].task = Task::gather(finished_id);
-                        self.path_unit_to_entity(i, finished_id);
                         return;
                     }
                 }
@@ -3664,6 +3791,71 @@ mod tests {
         components
     }
 
+    fn assert_ship_route_between_bases(g: &Game, label: &str) {
+        let water_grid: Vec<bool> = g
+            .map
+            .terrain
+            .iter()
+            .map(|t| *t != Terrain::Water)
+            .collect();
+        let mut near = Vec::new();
+        for base in &g.bases {
+            let mut best: Option<((i32, i32), f32)> = None;
+            for y in 0..MAP_H {
+                for x in 0..MAP_W {
+                    if g.map.get(x, y) != Terrain::Water {
+                        continue;
+                    }
+                    let d = vec2(x as f32 + 0.5, y as f32 + 0.5).distance(*base);
+                    if best.map_or(true, |(_, bd)| d < bd) {
+                        best = Some(((x, y), d));
+                    }
+                }
+            }
+            let (tile, dist) = best.unwrap_or_else(|| panic!("{label}: no water at all"));
+            assert!(
+                dist <= 10.5,
+                "{label}: nearest water is {dist:.1} tiles from base {base:?}"
+            );
+            near.push(tile);
+        }
+        for pair in near.windows(2) {
+            assert!(
+                g.map.find_path(&water_grid, pair[0], pair[1]).is_some(),
+                "{label}: no navigable ship route between the bases"
+            );
+        }
+    }
+
+    #[test]
+    fn long_rivers_link_every_region_for_warships() {
+        for (i, kind) in MapKind::ALL.iter().enumerate() {
+            for seed in [3u64, 17, 404] {
+                let g = Game::new_with_map(seed + i as u64, *kind);
+                assert_ship_route_between_bases(&g, &format!("{kind:?} seed {seed}"));
+            }
+            // The River map's long network carries far more water than the
+            // old single central strip.
+            let g = Game::new_with_map(404, *kind);
+            let water = g
+                .map
+                .terrain
+                .iter()
+                .filter(|t| **t == Terrain::Water)
+                .count();
+            assert!(water > 600, "{kind:?} has only {water} water tiles");
+            if *kind == MapKind::River {
+                assert!(water > 900, "Riverlands river was not lengthened ({water})");
+            }
+        }
+        // Every campaign level, including the advanced maps, lets ships sail
+        // from one base's region to the enemy's.
+        for i in 0..LEVELS.len() {
+            let g = Game::new_level(i);
+            assert_ship_route_between_bases(&g, &format!("campaign level {}", i + 1));
+        }
+    }
+
     #[test]
     fn river_map_keeps_one_connected_sea_with_a_ford() {
         for seed in [404, 7, 99] {
@@ -4111,6 +4303,29 @@ mod tests {
         assert!(
             g.players[0].resources[Res::Food.idx()] > before,
             "builder did not harvest and deliver food from the completed farm"
+        );
+    }
+
+    #[test]
+    fn farm_builder_harvests_instead_of_taking_a_nearby_foundation() {
+        let mut g = Game::new(13);
+        g.players[0].resources = [1000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let farm_tile = g.find_spot_near(Kind::Farm, tc_pos).unwrap();
+        let farm = g.place_building(Kind::Farm, 0, farm_tile).unwrap();
+        let house_tile = g.find_spot_near(Kind::House, tc_pos).unwrap();
+        let house = g.place_building(Kind::House, 0, house_tile).unwrap();
+        assert_ne!(farm, house);
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Build(farm), 0);
+        step(&mut g, 30.0);
+        let task = g.entity(v).unwrap().task;
+        assert_eq!(task.kind, TaskKind::Gather, "builder left the finished farm");
+        assert_eq!(task.target, Some(farm));
+        assert!(
+            g.entity(house).map(|e| e.is_foundation()).unwrap_or(false),
+            "the unrelated house should remain unbuilt"
         );
     }
 
