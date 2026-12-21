@@ -121,6 +121,7 @@ impl AiState {
         self.think = 0.9;
 
         let owner = self.owner;
+        let age = g.players[owner as usize].age.idx();
 
         // --- Defence: if enemies are close to the base, send the idle army.
         let tcs = g.buildings_of(owner, Kind::TownCenter);
@@ -208,12 +209,41 @@ impl AiState {
             self.build(g, Kind::Farm);
         }
 
-        // --- Barracks.
+        // --- Military production buildings.
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
         if g.buildings_of(owner, Kind::Barracks).is_empty()
             && !g.has_foundation(owner, Kind::Barracks)
             && wood >= 175
         {
             self.build(g, Kind::Barracks);
+        }
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        if wood >= 175
+            && villagers.len() >= 6
+            && !g.buildings_of(owner, Kind::Barracks).is_empty()
+            && g.buildings_of(owner, Kind::ArcheryRange).is_empty()
+            && !g.has_foundation(owner, Kind::ArcheryRange)
+        {
+            self.build(g, Kind::ArcheryRange);
+        }
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        if wood >= 175
+            && villagers.len() >= 6
+            && !g.buildings_of(owner, Kind::Barracks).is_empty()
+            && g.buildings_of(owner, Kind::Stable).is_empty()
+            && !g.has_foundation(owner, Kind::Stable)
+        {
+            self.build(g, Kind::Stable);
+        }
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        if wood >= 200
+            && villagers.len() >= 8
+            && age >= 1
+            && !g.buildings_of(owner, Kind::Barracks).is_empty()
+            && g.buildings_of(owner, Kind::SiegeWorkshop).is_empty()
+            && !g.has_foundation(owner, Kind::SiegeWorkshop)
+        {
+            self.build(g, Kind::SiegeWorkshop);
         }
 
         // --- A second barracks once the economy can support a bigger army.
@@ -254,24 +284,43 @@ impl AiState {
             }
         }
 
-        // --- Army. Mix the unit types, unlocking the stronger ones with age.
-        let age = g.players[owner as usize].age.idx();
+        // --- Army. Each production building trains its own branch.
         for b in g.buildings_of(owner, Kind::Barracks) {
             if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
-                let kind = if age >= 2 && self.rng.chance(0.18) {
-                    Kind::Catapult
-                } else if age >= 1 && self.rng.chance(0.15) {
-                    Kind::BatteringRam
-                } else if age >= 2 && self.rng.chance(0.30) {
-                    Kind::Knight
-                } else if age >= 1 && self.rng.chance(0.30) {
-                    Kind::Spearman
-                } else if age >= 1 && self.rng.chance(0.25) {
-                    Kind::HorseArcher
-                } else if self.rng.chance(0.4) {
-                    Kind::Archer
-                } else {
+                let kind = if self.rng.chance(0.55) {
                     Kind::Militia
+                } else {
+                    Kind::Spearman
+                };
+                g.train(b, kind);
+            }
+        }
+        for b in g.buildings_of(owner, Kind::ArcheryRange) {
+            if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
+                let kind = if age >= 1 && self.rng.chance(0.35) {
+                    Kind::HorseArcher
+                } else {
+                    Kind::Archer
+                };
+                g.train(b, kind);
+            }
+        }
+        for b in g.buildings_of(owner, Kind::Stable) {
+            if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
+                let kind = if age >= 1 && self.rng.chance(0.35) {
+                    Kind::Chariot
+                } else {
+                    Kind::Knight
+                };
+                g.train(b, kind);
+            }
+        }
+        for b in g.buildings_of(owner, Kind::SiegeWorkshop) {
+            if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
+                let kind = if age >= 1 && self.rng.chance(0.30) {
+                    Kind::Catapult
+                } else {
+                    Kind::BatteringRam
                 };
                 g.train(b, kind);
             }

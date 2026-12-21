@@ -102,6 +102,9 @@ pub enum Kind {
     House,
     Farm,
     Barracks,
+    ArcheryRange,
+    Stable,
+    SiegeWorkshop,
     Temple,
     WatchTower,
     Dock,
@@ -147,6 +150,9 @@ impl Kind {
                 | Kind::House
                 | Kind::Farm
                 | Kind::Barracks
+                | Kind::ArcheryRange
+                | Kind::Stable
+                | Kind::SiegeWorkshop
                 | Kind::Temple
                 | Kind::WatchTower
                 | Kind::Dock
@@ -483,6 +489,33 @@ pub fn stats(kind: Kind) -> Stats {
             build_time: 25.0,
             ..Default::default()
         },
+        Kind::ArcheryRange => Stats {
+            name: "Archery Range",
+            hp: 1000.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 175, 0, 0],
+            build_time: 25.0,
+            ..Default::default()
+        },
+        Kind::Stable => Stats {
+            name: "Stable",
+            hp: 1100.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 175, 0, 0],
+            build_time: 25.0,
+            ..Default::default()
+        },
+        Kind::SiegeWorkshop => Stats {
+            name: "Siege Workshop",
+            hp: 1300.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 200, 0, 0],
+            build_time: 30.0,
+            ..Default::default()
+        },
         Kind::Temple => Stats {
             name: "Temple",
             hp: 1400.0,
@@ -657,6 +690,8 @@ pub enum TaskKind {
     Attack,
     AttackMove,
     Heal,
+    /// Channel a Preacher's power to turn an enemy unit to our side.
+    Convert,
     /// Walk to a friendly transport and go aboard.
     Board,
     /// Sail to a shore and put the passengers on land.
@@ -743,6 +778,14 @@ impl Task {
         }
     }
 
+    pub fn converting(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Convert,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
     pub fn boarding(target: u32) -> Self {
         Self {
             kind: TaskKind::Board,
@@ -804,6 +847,12 @@ pub struct Entity {
     #[serde(default)]
     pub passengers: Vec<u32>,
     pub build_progress: f32,
+    /// Conversion channel progress for a Preacher (seconds accumulated).
+    #[serde(default)]
+    pub convert_progress: f32,
+    /// Seconds until this Preacher can convert again.
+    #[serde(default)]
+    pub convert_cooldown: f32,
     /// Fractional resources owed for repairs done since the last payment,
     /// one accumulator per resource.
     #[serde(default, deserialize_with = "deserialize_repair_debt")]
@@ -845,6 +894,8 @@ impl Entity {
             aboard: None,
             passengers: Vec::new(),
             build_progress: 1.0,
+            convert_progress: 0.0,
+            convert_cooldown: 0.0,
             repair_debt: [0.0; 4],
             queue: Vec::new(),
             build_queue: Vec::new(),

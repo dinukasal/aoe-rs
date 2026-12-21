@@ -851,6 +851,46 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
         }
     }
 
+    // Preachers convert enemy units. If soldiers are selected too, split the
+    // order: Preachers channel while the rest attack.
+    if let Some((tid, t)) = target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
+        if t.owner.is_some() && t.owner != Some(0) && t.kind.is_unit() && !t.kind.is_naval() {
+            let preachers: Vec<u32> = selected
+                .iter()
+                .copied()
+                .filter(|id| {
+                    game.entity(*id)
+                        .map(|e| e.owner == Some(0) && e.kind == Kind::Preacher)
+                        .unwrap_or(false)
+                })
+                .collect();
+            if !preachers.is_empty() {
+                let others: Vec<u32> = selected
+                    .iter()
+                    .copied()
+                    .filter(|id| !preachers.contains(id))
+                    .collect();
+                game.issue_command(&preachers, Command::Convert(tid), 0);
+                if !others.is_empty() {
+                    game.issue_command(&others, Command::Attack(tid), 0);
+                }
+                return;
+            }
+        }
+        if t.owner.is_some()
+            && t.owner != Some(0)
+            && t.kind.is_building()
+            && selected.iter().all(|id| {
+                game.entity(*id)
+                    .map(|e| e.kind == Kind::Preacher)
+                    .unwrap_or(false)
+            })
+        {
+            game.notify("Preachers convert enemy units, not buildings");
+            return;
+        }
+    }
+
     let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
         Some((tid, t)) if t.owner.is_some() && t.owner != Some(0) => Command::Attack(tid),
         Some((tid, t))
@@ -949,6 +989,15 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::W) {
                 game.placement = Some(Kind::Barracks);
             }
+            if is_key_pressed(KeyCode::A) {
+                game.placement = Some(Kind::ArcheryRange);
+            }
+            if is_key_pressed(KeyCode::S) {
+                game.placement = Some(Kind::Stable);
+            }
+            if is_key_pressed(KeyCode::D) {
+                game.placement = Some(Kind::SiegeWorkshop);
+            }
             if is_key_pressed(KeyCode::E) {
                 game.placement = Some(Kind::TownCenter);
             }
@@ -988,36 +1037,42 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             }
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
-                    game.train(b, Kind::Archer);
-                }
-            }
-            if is_key_pressed(KeyCode::E) {
-                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
                     game.train(b, Kind::Spearman);
                 }
             }
-            if is_key_pressed(KeyCode::R) {
-                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
-                    game.train(b, Kind::Knight);
+        }
+        Kind::ArcheryRange => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(b) = selected_ids_of(game, Kind::ArcheryRange).first().copied() {
+                    game.train(b, Kind::Archer);
                 }
             }
-            if is_key_pressed(KeyCode::T) {
-                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+            if is_key_pressed(KeyCode::W) {
+                if let Some(b) = selected_ids_of(game, Kind::ArcheryRange).first().copied() {
                     game.train(b, Kind::HorseArcher);
                 }
             }
-            if is_key_pressed(KeyCode::Y) {
-                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+        }
+        Kind::Stable => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(b) = selected_ids_of(game, Kind::Stable).first().copied() {
+                    game.train(b, Kind::Knight);
+                }
+            }
+            if is_key_pressed(KeyCode::W) {
+                if let Some(b) = selected_ids_of(game, Kind::Stable).first().copied() {
                     game.train(b, Kind::Chariot);
                 }
             }
-            if is_key_pressed(KeyCode::U) {
-                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+        }
+        Kind::SiegeWorkshop => {
+            if is_key_pressed(KeyCode::Q) {
+                if let Some(b) = selected_ids_of(game, Kind::SiegeWorkshop).first().copied() {
                     game.train(b, Kind::BatteringRam);
                 }
             }
-            if is_key_pressed(KeyCode::I) {
-                if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
+            if is_key_pressed(KeyCode::W) {
+                if let Some(b) = selected_ids_of(game, Kind::SiegeWorkshop).first().copied() {
                     game.train(b, Kind::Catapult);
                 }
             }
@@ -1124,7 +1179,13 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                                 && e.is_complete_building()
                                 && matches!(
                                     e.kind,
-                                    Kind::TownCenter | Kind::Barracks | Kind::Dock | Kind::Temple
+                                    Kind::TownCenter
+                                        | Kind::Barracks
+                                        | Kind::ArcheryRange
+                                        | Kind::Stable
+                                        | Kind::SiegeWorkshop
+                                        | Kind::Dock
+                                        | Kind::Temple
                                 )
                         })
                         .unwrap_or(false)

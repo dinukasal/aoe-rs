@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::entity::*;
-use crate::game::Game;
+use crate::game::{CONVERT_TIME, Game};
 use crate::map::Terrain;
 use crate::util::{
     Camera as IsoCamera, TILE_H, TILE_W, draw_diamond, draw_ellipse_fill, draw_ellipse_ring, gold,
@@ -14,10 +14,15 @@ pub fn draw_game(g: &Game, cam: &IsoCamera) {
     clear_background(Color::new(0.02, 0.025, 0.05, 1.0));
     draw_terrain(g, cam);
     draw_entities(g, cam);
+    // Units hidden behind tall buildings get a translucent silhouette over
+    // the building so they never disappear completely or pop in and out.
+    draw_occluded_units(g, cam);
+    draw_conversion_channels(g, cam);
     draw_projectiles(g, cam);
     draw_fog(g, cam);
     draw_placement(g, cam);
     draw_selection_markers(g, cam);
+    draw_target_highlights(g, cam);
     draw_atmosphere(cam);
 }
 
@@ -439,6 +444,15 @@ fn ground_deco(g: &Game, s: Vec2, z: f32, owner: u32, selected: bool, rx: f32, r
     }
 }
 
+fn entity_depth(e: &Entity) -> f32 {
+    let mut depth = e.pos.x + e.pos.y;
+    if e.kind.is_building() {
+        let (w, h) = stats(e.kind).foot;
+        depth += (w + h) as f32 * 0.5;
+    }
+    depth
+}
+
 fn draw_entities(g: &Game, cam: &IsoCamera) {
     let mut list: Vec<(f32, usize)> = Vec::new();
     for (i, e) in g.entities.iter().enumerate() {
@@ -451,14 +465,13 @@ fn draw_entities(g: &Game, cam: &IsoCamera) {
         if e.owner != Some(g.player) && !g.visible_at_pos(e.pos) {
             continue;
         }
-        let mut depth = e.pos.x + e.pos.y;
-        if e.kind.is_building() {
-            let (w, h) = stats(e.kind).foot;
-            depth += (w + h) as f32 * 0.5;
-        }
-        list.push((depth, i));
+        list.push((entity_depth(e), i));
     }
-    list.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    list.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap()
+            .then(a.1.cmp(&b.1))
+    });
     for (_, i) in list {
         let e = &g.entities[i];
         if e.kind.is_resource() {
@@ -467,6 +480,227 @@ fn draw_entities(g: &Game, cam: &IsoCamera) {
             draw_building(g, cam, e);
         } else {
             draw_unit(g, cam, e);
+        }
+    }
+}
+
+/// Approximate pixel height of a building's rendered sprite, matching the
+/// click hitbox used in game.rs.
+fn building_sprite_height(kind: Kind) -> f32 {
+    match kind {
+        Kind::House => 60.0,
+        Kind::Barracks => 72.0,
+        Kind::ArcheryRange => 68.0,
+        Kind::Stable => 70.0,
+        Kind::SiegeWorkshop => 76.0,
+        Kind::TownCenter => 100.0,
+        Kind::Temple => 84.0,
+        Kind::WatchTower => 124.0,
+        Kind::Dock => 46.0,
+        Kind::Farm => 28.0,
+        Kind::Wall | Kind::Gate => 40.0,
+        _ => 50.0,
+    }
+}
+
+/// True if the building's rendered walls/roof cover the given screen point.
+fn building_covers_screen_point(b: &Entity, cam: &IsoCamera, screen: Vec2) -> bool {
+    let min = b.footprint_min();
+    let max = b.footprint_max();
+    let w = max.x - min.x;
+    let h = max.y - min.y;
+    let z = cam.zoom;
+    let c = cam.world_to_screen(b.pos);
+    let rx = ((w + h) * 0.5 * TILE_W * 0.5 * z).max(1.0);
+    let ry = ((w + h) * 0.5 * TILE_H * 0.5 * z).max(1.0);
+    let dx = (screen.x - c.x).abs();
+    let budget = 1.0 - dx / rx;
+    if budget <= 0.0 {
+        return false;
+    }
+    let height_px = building_sprite_height(b.kind) * z;
+    let diamond_low = c.y - budget * ry;
+    let diamond_high = c.y + budget * ry;
+    screen.y + height_px >= diamond_low && screen.y <= diamond_high
+}
+
+/// A Unit is considered hidden when a building is drawn after it (greater
+/// depth) and its sprite covers the unit's screen position.
+fn unit_is_occluded(g: &Game, cam: &IsoCamera, e: &Entity, screen: Vec2) -> bool {
+    let depth = e.pos.x + e.pos.y;
+    g.entities.iter().any(|b| {
+        if b.dead || !b.kind.is_building() || entity_depth(b) <= depth {
+            return false;
+        }
+        building_covers_screen_point(b, cam, screen)
+    })
+}
+
+fn draw_occluded_units(g: &Game, cam: &IsoCamera) {
+    let z = cam.zoom;
+    for e in &g.entities {
+        if e.dead || !e.kind.is_unit() || e.aboard.is_some() {
+            continue;
+        }
+        if e.owner != Some(g.player) && !g.visible_at_pos(e.pos) {
+            continue;
+        }
+        let s = cam.world_to_screen(e.pos);
+        if !unit_is_occluded(g, cam, e, s) {
+            continue;
+        }
+        let owner = e.owner.unwrap_or(0);
+        let col = player_color(owner);
+        let selected = g.selected.contains(&e.id);
+        let naval = e.kind.is_naval();
+        let scale = if naval { 1.35 } else { 1.0 };
+        let body_h = 17.0 * z * scale;
+        let body_w = 5.5 * z * scale;
+        let ghost = alpha(col, 0.72);
+        let outline = alpha(Color::new(1.0, 0.96, 0.82, 1.0), 0.78);
+
+        // Soft halo so the silhouette reads clearly over busy wall textures.
+        draw_ellipse_fill(s, 11.0 * z * scale, 5.5 * z * scale, alpha(col, 0.20));
+        // Simple translucent body and head, in the owner's colour.
+        fill_poly(
+            &[
+                vec2(s.x - body_w, s.y - 1.0 * z),
+                vec2(s.x + body_w, s.y - 1.0 * z),
+                vec2(s.x + body_w * 0.78, s.y - body_h),
+                vec2(s.x - body_w * 0.78, s.y - body_h),
+            ],
+            ghost,
+        );
+        draw_line(
+            s.x - body_w,
+            s.y - 1.0 * z,
+            s.x - body_w * 0.78,
+            s.y - body_h,
+            1.3 * z,
+            outline,
+        );
+        draw_line(
+            s.x + body_w,
+            s.y - 1.0 * z,
+            s.x + body_w * 0.78,
+            s.y - body_h,
+            1.3 * z,
+            outline,
+        );
+        let head = vec2(s.x, s.y - body_h - 4.0 * z * scale);
+        draw_circle(head.x, head.y, 4.2 * z * scale, ghost);
+        draw_circle_lines(head.x, head.y, 4.2 * z * scale, 1.3 * z, outline);
+        draw_ellipse_ring(
+            s,
+            10.0 * z * scale,
+            5.0 * z * scale,
+            if selected { 1.8 } else { 1.0 },
+            if selected {
+                alpha(gold(), 0.85)
+            } else {
+                alpha(Color::new(1.0, 1.0, 1.0, 1.0), 0.32)
+            },
+        );
+        draw_hp_bar(e, s, z, selected, 34.0 * z * scale);
+    }
+}
+
+/// Glowing channel beam from a converting Preacher to its target, with a
+/// conversion progress bar over the victim.
+fn draw_conversion_channels(g: &Game, cam: &IsoCamera) {
+    let z = cam.zoom;
+    for e in &g.entities {
+        if e.dead || e.kind != Kind::Preacher || e.task.kind != TaskKind::Convert {
+            continue;
+        }
+        if e.owner != Some(g.player) && !g.visible_at_pos(e.pos) {
+            continue;
+        }
+        let Some(tid) = e.task.target else { continue };
+        let Some(t) = g.entity(tid) else { continue };
+        if t.dead {
+            continue;
+        }
+        let a = cam.world_to_screen(e.pos) + vec2(0.0, -20.0 * z);
+        let b = cam.world_to_screen(t.pos) + vec2(0.0, -10.0 * z);
+        let pulse = 0.5 + 0.5 * (g.time * 7.0 + e.id as f32).sin();
+        draw_line(
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            3.2 * z,
+            Color::new(1.0, 0.86, 0.36, 0.20 + 0.16 * pulse),
+        );
+        draw_line(
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            1.4 * z,
+            Color::new(1.0, 0.95, 0.70, 0.72),
+        );
+        let ring = (6.0 + pulse * 3.0) * z;
+        draw_circle_lines(b.x, b.y, ring, 1.6 * z, Color::new(1.0, 0.88, 0.42, 0.85));
+        let frac = (e.convert_progress / CONVERT_TIME).clamp(0.0, 1.0);
+        let w = 30.0 * z;
+        let y = b.y - 28.0 * z;
+        draw_rectangle(b.x - w / 2.0 - 1.5, y - 1.5, w + 3.0, 7.0 * z + 3.0, Color::new(0.0, 0.0, 0.0, 0.65));
+        draw_rectangle(b.x - w / 2.0, y, w, 7.0 * z, Color::new(0.16, 0.12, 0.08, 0.95));
+        draw_rectangle(
+            b.x - w / 2.0,
+            y,
+            w * frac,
+            7.0 * z,
+            Color::new(1.0, 0.86, 0.35, 1.0),
+        );
+    }
+}
+
+/// Outline the resource, building or farm that a selected villager was just
+/// sent to work on, so the assigned target is easy to spot.
+fn draw_target_highlights(g: &Game, cam: &IsoCamera) {
+    let z = cam.zoom;
+    let mut seen: Vec<u32> = Vec::new();
+    for e in &g.entities {
+        if e.dead || e.kind != Kind::Villager || e.owner != Some(g.player) {
+            continue;
+        }
+        if !g.selected.contains(&e.id) {
+            continue;
+        }
+        if !matches!(
+            e.task.kind,
+            TaskKind::Gather | TaskKind::Build | TaskKind::Repair
+        ) {
+            continue;
+        }
+        let Some(tid) = e.task.target else { continue };
+        if seen.contains(&tid) {
+            continue;
+        }
+        let Some(t) = g.entity(tid) else { continue };
+        if t.dead {
+            continue;
+        }
+        seen.push(tid);
+        let c = footprint_corners(cam, t);
+        let pulse = 0.5 + 0.5 * (g.time * 3.5).sin();
+        let col = if e.task.kind == TaskKind::Repair {
+            Color::new(0.48, 0.92, 0.52, 1.0)
+        } else {
+            gold()
+        };
+        fill_poly(&c, alpha(col, 0.07 + 0.06 * pulse));
+        for k in 0..4 {
+            let a = c[k];
+            let b = c[(k + 1) % 4];
+            draw_line(a.x, a.y, b.x, b.y, 3.4 * z, alpha(col, 0.28 + 0.18 * pulse));
+            draw_line(a.x, a.y, b.x, b.y, 1.7 * z, alpha(col, 0.80 + 0.20 * pulse));
+        }
+        // Corner ticks make the boundary pop on busy terrain.
+        for p in c {
+            draw_circle(p.x, p.y, 2.2 * z, alpha(col, 0.85));
         }
     }
 }
@@ -791,7 +1025,8 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
                 1.9 * z,
                 Color::new(1.0, 0.97, 0.78, 1.0),
             );
-            // Expanding heal ring while tending a wounded ally.
+            // Expanding heal ring while tending a wounded ally, or a golden
+            // conversion halo while channeling an enemy.
             if e.task.kind == TaskKind::Heal {
                 let t = (e.anim * 1.6).fract();
                 draw_circle_lines(
@@ -800,6 +1035,15 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
                     (7.0 + t * 11.0) * z,
                     1.5,
                     Color::new(1.0, 0.95, 0.60, 1.0 - t),
+                );
+            } else if e.task.kind == TaskKind::Convert {
+                let t = (e.anim * 1.6).fract();
+                draw_circle_lines(
+                    base.x,
+                    base.y - 10.0 * z,
+                    (8.0 + t * 12.0) * z,
+                    1.7,
+                    Color::new(1.0, 0.82, 0.30, 1.0 - t),
                 );
             }
         }
@@ -1995,6 +2239,9 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let (wall_h, roof_h) = match e.kind {
         Kind::House => (20.0, 16.0),
         Kind::Barracks => (28.0, 20.0),
+        Kind::ArcheryRange => (24.0, 16.0),
+        Kind::Stable => (24.0, 18.0),
+        Kind::SiegeWorkshop => (30.0, 18.0),
         Kind::TownCenter => (42.0, 26.0),
         Kind::Temple => (36.0, 24.0),
         Kind::WatchTower => (82.0, 16.0),
@@ -2034,6 +2281,9 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let wall_col = match e.kind {
         Kind::House => Color::new(0.78, 0.64, 0.44, 1.0),
         Kind::Barracks => Color::new(0.58, 0.48, 0.36, 1.0),
+        Kind::ArcheryRange => Color::new(0.66, 0.56, 0.38, 1.0),
+        Kind::Stable => Color::new(0.68, 0.50, 0.34, 1.0),
+        Kind::SiegeWorkshop => Color::new(0.56, 0.54, 0.50, 1.0),
         Kind::TownCenter => Color::new(0.80, 0.74, 0.62, 1.0),
         Kind::Temple => Color::new(0.88, 0.84, 0.74, 1.0),
         Kind::WatchTower => Color::new(0.66, 0.62, 0.54, 1.0),
@@ -2103,6 +2353,9 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
     let roof_col = match e.kind {
         Kind::House => Color::new(0.70, 0.34, 0.20, 1.0),
         Kind::Barracks => Color::new(0.56, 0.26, 0.18, 1.0),
+        Kind::ArcheryRange => Color::new(0.24, 0.42, 0.28, 1.0),
+        Kind::Stable => Color::new(0.58, 0.42, 0.20, 1.0),
+        Kind::SiegeWorkshop => Color::new(0.32, 0.32, 0.36, 1.0),
         Kind::TownCenter => Color::new(0.30, 0.38, 0.52, 1.0),
         Kind::Temple => Color::new(0.66, 0.50, 0.22, 1.0),
         Kind::WatchTower => Color::new(0.34, 0.36, 0.46, 1.0),
@@ -2177,6 +2430,54 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
         );
     }
 
+    // Archery Range: painted target roundel on the front wall.
+    if e.kind == Kind::ArcheryRange {
+        let t = front.lerp(right, 0.48) + up * 0.50;
+        draw_circle(t.x, t.y, 6.0 * z, Color::new(0.90, 0.86, 0.74, 1.0));
+        draw_circle(t.x, t.y, 4.2 * z, Color::new(0.76, 0.24, 0.20, 1.0));
+        draw_circle(t.x, t.y, 2.4 * z, Color::new(0.92, 0.88, 0.78, 1.0));
+        draw_circle(t.x, t.y, 1.0 * z, Color::new(0.76, 0.24, 0.20, 1.0));
+    }
+
+    // Stable: hay bale and fenced doorway.
+    if e.kind == Kind::Stable {
+        let hay = left.lerp(front, 0.18) + up * 0.22;
+        draw_rectangle(
+            hay.x - 6.0 * z,
+            hay.y - 5.0 * z,
+            12.0 * z,
+            6.0 * z,
+            Color::new(0.78, 0.66, 0.28, 1.0),
+        );
+        draw_line(
+            hay.x - 6.0 * z,
+            hay.y - 2.0 * z,
+            hay.x + 6.0 * z,
+            hay.y - 2.0 * z,
+            1.0 * z,
+            Color::new(0.50, 0.40, 0.16, 1.0),
+        );
+    }
+
+    // Siege Workshop: heavy timber wheel on the front face.
+    if e.kind == Kind::SiegeWorkshop {
+        let wheel = front.lerp(right, 0.30) + up * 0.45;
+        let r = 5.0 * z;
+        draw_circle_lines(wheel.x, wheel.y, r, 2.0 * z, Color::new(0.30, 0.22, 0.14, 1.0));
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            draw_line(
+                wheel.x - a.cos() * r,
+                wheel.y - a.sin() * r,
+                wheel.x + a.cos() * r,
+                wheel.y + a.sin() * r,
+                1.0 * z,
+                Color::new(0.30, 0.22, 0.14, 1.0),
+            );
+        }
+        draw_circle(wheel.x, wheel.y, 1.6 * z, Color::new(0.76, 0.68, 0.48, 1.0));
+    }
+
     // Temple: a golden dome, a finial and columns along the front.
     if e.kind == Kind::Temple {
         for k in 0..3 {
@@ -2219,7 +2520,13 @@ fn draw_building(g: &Game, cam: &IsoCamera, e: &Entity) {
 
     if matches!(
         e.kind,
-        Kind::House | Kind::Barracks | Kind::TownCenter | Kind::Temple
+        Kind::House
+            | Kind::Barracks
+            | Kind::ArcheryRange
+            | Kind::Stable
+            | Kind::SiegeWorkshop
+            | Kind::TownCenter
+            | Kind::Temple
     ) {
         draw_smoke(apex + vec2(0.0, -6.0 * z), z, g.time, e.id as f32);
     }

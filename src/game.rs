@@ -17,6 +17,10 @@ const GATHER_TIME: f32 = 0.8;
 const AGE_TIME: f32 = 25.0;
 /// A full repair costs this fraction of the building's original wood cost.
 const REPAIR_COST_FRAC: f32 = 0.5;
+/// How long and from how far a Preacher converts an enemy unit.
+pub const CONVERT_TIME: f32 = 5.0;
+pub const CONVERT_RANGE: f32 = 4.0;
+pub const CONVERT_COOLDOWN: f32 = 10.0;
 
 // ---------------------------------------------------------------------------
 // Commands & small types
@@ -31,6 +35,8 @@ pub enum Command {
     Build(u32),
     Repair(u32),
     Heal(u32),
+    /// Preacher: turn the enemy unit with this id to our side.
+    Convert(u32),
     /// Soldiers: board the friendly transport with this id.
     Board(u32),
     /// Transport: sail toward this point and unload on the nearest shore.
@@ -1191,6 +1197,7 @@ impl Game {
             e.cooldown = (e.cooldown - dt).max(0.0);
             e.acquire_timer = (e.acquire_timer - dt).max(0.0);
             e.attacked_timer = (e.attacked_timer - dt).max(0.0);
+            e.convert_cooldown = (e.convert_cooldown - dt).max(0.0);
             e.anim += dt;
         }
         let kind = self.entities[i].kind;
@@ -1231,6 +1238,7 @@ impl Game {
             TaskKind::Build => self.update_build(i, dt),
             TaskKind::Repair => self.update_repair(i, dt),
             TaskKind::Heal => self.update_heal(i, dt),
+            TaskKind::Convert => self.update_convert(i, dt),
             TaskKind::Board => self.update_board(i, dt),
             TaskKind::Unload => self.update_unload(i, dt),
         }
@@ -1250,6 +1258,7 @@ impl Game {
         e.path.clear();
         e.path_i = 0;
         e.build_queue.clear();
+        e.convert_progress = 0.0;
     }
 
     fn move_unit(&mut self, i: usize, dt: f32) {
@@ -1601,6 +1610,94 @@ impl Game {
         }
     }
 
+    // -----------------------------------------------------------------
+    // Conversion
+    // -----------------------------------------------------------------
+
+    /// True when the unit can be converted by a Preacher.
+    pub fn can_be_converted(&self, tid: u32, owner: u32) -> bool {
+        match self.entity(tid) {
+            Some(t) => {
+                !t.dead
+                    && t.aboard.is_none()
+                    && t.kind.is_unit()
+                    && !t.kind.is_naval()
+                    && t.owner.is_some()
+                    && t.owner != Some(owner)
+            }
+            None => false,
+        }
+    }
+
+    fn start_convert(&mut self, i: usize, tid: u32) {
+        self.entities[i].task = Task::converting(tid);
+        self.entities[i].path.clear();
+        self.entities[i].path_i = 0;
+        self.entities[i].convert_progress = 0.0;
+        self.entities[i].last_goal = self.entity(tid).map(|t| t.pos).unwrap_or(Vec2::ZERO);
+        self.path_unit_to_entity(i, tid);
+    }
+
+    fn update_convert(&mut self, i: usize, dt: f32) {
+        let Some(tid) = self.entities[i].task.target else {
+            self.set_idle(i);
+            return;
+        };
+        let owner = self.entities[i].owner.unwrap_or(0);
+        if !self.can_be_converted(tid, owner) {
+            self.set_idle(i);
+            return;
+        }
+        if self.entities[i].convert_cooldown > 0.0 {
+            self.set_idle(i);
+            return;
+        }
+        let tpos = match self.entity(tid) {
+            Some(t) => t.pos,
+            None => {
+                self.set_idle(i);
+                return;
+            }
+        };
+        let dist = self
+            .entity(tid)
+            .map(|t| t.dist_to(self.entities[i].pos))
+            .unwrap_or(f32::MAX);
+        if dist <= CONVERT_RANGE {
+            self.entities[i].path.clear();
+            self.entities[i].path_i = 0;
+            self.entities[i].convert_progress += dt;
+            if self.entities[i].convert_progress >= CONVERT_TIME {
+                self.entities[i].convert_progress = 0.0;
+                self.entities[i].convert_cooldown = CONVERT_COOLDOWN;
+                if let Some(t) = self.entity_mut(tid) {
+                    t.owner = Some(owner);
+                    t.task = Task::idle();
+                    t.path.clear();
+                    t.path_i = 0;
+                    t.build_queue.clear();
+                    t.attacked_timer = 0.0;
+                    t.convert_progress = 0.0;
+                }
+                if owner == self.player {
+                    self.notify("Enemy converted to your side!");
+                    self.play_sfx(SfxEvent::Heal);
+                }
+                self.set_idle(i);
+            }
+        } else {
+            // Moving or chasing breaks the channel.
+            self.entities[i].convert_progress = 0.0;
+            let need_repath =
+                self.path_done(i) || tpos.distance_squared(self.entities[i].last_goal) > 1.0;
+            if need_repath {
+                self.entities[i].last_goal = tpos;
+                self.path_unit_to_entity(i, tid);
+            }
+            self.move_unit(i, dt);
+        }
+    }
+
     /// Walks a soldier to a friendly transport and puts it aboard.
     fn update_board(&mut self, i: usize, dt: f32) {
         let Some(sid) = self.entities[i].task.target else {
@@ -1781,6 +1878,17 @@ impl Game {
             }
             if target_kind.is_transport() {
                 self.lose_transport_cargo(target);
+            }
+        }
+        // Taking a hit breaks a Preacher's conversion channel.
+        if target_kind == Kind::Preacher {
+            if let Some(p) = self.entity_mut(target) {
+                if p.task.kind == TaskKind::Convert {
+                    p.task = Task::idle();
+                    p.path.clear();
+                    p.path_i = 0;
+                    p.convert_progress = 0.0;
+                }
             }
         }
         // Warn once per target every few seconds, like the classic "under
@@ -2412,17 +2520,10 @@ impl Game {
         };
         let allowed = match bkind {
             Kind::TownCenter => kind == Kind::Villager,
-            Kind::Barracks => matches!(
-                kind,
-                Kind::Militia
-                    | Kind::Archer
-                    | Kind::Spearman
-                    | Kind::Knight
-                    | Kind::HorseArcher
-                    | Kind::Chariot
-                    | Kind::BatteringRam
-                    | Kind::Catapult
-            ),
+            Kind::Barracks => matches!(kind, Kind::Militia | Kind::Spearman),
+            Kind::ArcheryRange => matches!(kind, Kind::Archer | Kind::HorseArcher),
+            Kind::Stable => matches!(kind, Kind::Knight | Kind::Chariot),
+            Kind::SiegeWorkshop => matches!(kind, Kind::BatteringRam | Kind::Catapult),
             Kind::Temple => kind == Kind::Preacher,
             Kind::Dock => matches!(
                 kind,
@@ -2521,6 +2622,9 @@ impl Game {
             if !matches!(&cmd, Command::Build(_)) {
                 self.entities[i].build_queue.clear();
             }
+            if !matches!(&cmd, Command::Convert(_)) {
+                self.entities[i].convert_progress = 0.0;
+            }
             match cmd {
                 Command::Move(dest) => {
                     let d = dest + offset;
@@ -2554,8 +2658,10 @@ impl Game {
                     }
                 }
                 Command::Attack(tid) => {
-                    self.start_attack(i, tid);
-                    applied = true;
+                    if self.entities[i].kind != Kind::Preacher {
+                        self.start_attack(i, tid);
+                        applied = true;
+                    }
                 }
                 Command::AttackMove(dest) => {
                     if stats(self.entities[i].kind).military {
@@ -2614,6 +2720,22 @@ impl Game {
                             .unwrap_or(false);
                     if can_heal {
                         self.start_heal(i, tid);
+                        applied = true;
+                    }
+                }
+                Command::Convert(tid) => {
+                    if self.entities[i].kind == Kind::Preacher
+                        && tid != *id
+                        && self.can_be_converted(tid, owner)
+                    {
+                        if self.entities[i].convert_cooldown > 0.0 {
+                            if owner == self.player {
+                                self.notify("Preacher is not ready to convert yet");
+                                self.play_sfx(SfxEvent::Error);
+                            }
+                            continue;
+                        }
+                        self.start_convert(i, tid);
                         applied = true;
                     }
                 }
@@ -3172,7 +3294,7 @@ impl Game {
             let r = match e.kind {
                 Kind::TownCenter => 9.0,
                 Kind::House => 5.0,
-                Kind::Barracks => 6.5,
+                Kind::Barracks | Kind::ArcheryRange | Kind::Stable | Kind::SiegeWorkshop => 6.5,
                 Kind::WatchTower => 8.0,
                 Kind::Dock => 7.0,
                 _ => 6.0,
@@ -3466,6 +3588,9 @@ fn building_pick_height(kind: Kind) -> f32 {
     match kind {
         Kind::House => 60.0,
         Kind::Barracks => 72.0,
+        Kind::ArcheryRange => 68.0,
+        Kind::Stable => 70.0,
+        Kind::SiegeWorkshop => 76.0,
         Kind::TownCenter => 100.0,
         Kind::Temple => 84.0,
         Kind::WatchTower => 124.0,
@@ -4231,6 +4356,30 @@ mod tests {
     }
 
     #[test]
+    fn ai_builds_the_full_military_production_line() {
+        let mut g = Game::new(21);
+        g.players[1].resources = [5000; 4];
+        g.players[1].age = Age::Feudal;
+        let base = g.bases[1];
+        for _ in 0..5 {
+            let t = g.nearest_walkable_tile(base).unwrap();
+            g.spawn_unit(Kind::Villager, 1, vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5));
+        }
+        step(&mut g, 120.0);
+        for kind in [
+            Kind::Barracks,
+            Kind::ArcheryRange,
+            Kind::Stable,
+            Kind::SiegeWorkshop,
+        ] {
+            assert!(
+                !g.buildings_of(1, kind).is_empty(),
+                "AI built no {kind:?}"
+            );
+        }
+    }
+
+    #[test]
     fn advancing_age_upgrades_new_units() {
         let mut g = Game::new(13);
         g.players[0].resources = [2000; 4];
@@ -4277,7 +4426,7 @@ mod tests {
     }
 
     #[test]
-    fn barracks_trains_new_units() {
+    fn barracks_trains_infantry() {
         let mut g = Game::new(6);
         g.players[0].resources = [2000; 4];
         let tc = g.buildings_of(0, Kind::TownCenter)[0];
@@ -4285,13 +4434,49 @@ mod tests {
         let tile = g.find_spot_near(Kind::Barracks, tc_pos).unwrap();
         let b = g.spawn_building(Kind::Barracks, 0, tile, true);
         g.rebuild_blocked();
+        assert!(g.train(b, Kind::Militia));
         assert!(g.train(b, Kind::Spearman));
-        assert!(g.train(b, Kind::Knight));
-        assert!(g.train(b, Kind::HorseArcher));
-        step(&mut g, 80.0);
+        assert!(!g.train(b, Kind::Archer), "barracks should not train archers");
+        assert!(!g.train(b, Kind::Knight), "barracks should not train cavalry");
+        step(&mut g, 40.0);
+        assert_eq!(g.units_of(0, Kind::Militia).len(), 1);
         assert_eq!(g.units_of(0, Kind::Spearman).len(), 1);
-        assert_eq!(g.units_of(0, Kind::Knight).len(), 1);
+    }
+
+    #[test]
+    fn military_buildings_train_their_own_units() {
+        let mut g = Game::new(7);
+        g.players[0].resources = [5000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        let mut spawn = |kind: Kind| {
+            let tile = g.find_spot_near(kind, tc_pos).unwrap();
+            let id = g.spawn_building(kind, 0, tile, true);
+            g.rebuild_blocked();
+            id
+        };
+        for _ in 0..4 {
+            spawn(Kind::House);
+        }
+        let range = spawn(Kind::ArcheryRange);
+        let stable = spawn(Kind::Stable);
+        let siege = spawn(Kind::SiegeWorkshop);
+        assert!(g.train(range, Kind::Archer));
+        assert!(g.train(range, Kind::HorseArcher));
+        assert!(!g.train(range, Kind::Militia));
+        assert!(g.train(stable, Kind::Knight));
+        assert!(g.train(stable, Kind::Chariot));
+        assert!(!g.train(stable, Kind::Archer));
+        assert!(g.train(siege, Kind::BatteringRam));
+        assert!(g.train(siege, Kind::Catapult));
+        assert!(!g.train(siege, Kind::Knight));
+        step(&mut g, 80.0);
+        assert_eq!(g.units_of(0, Kind::Archer).len(), 1);
         assert_eq!(g.units_of(0, Kind::HorseArcher).len(), 1);
+        assert_eq!(g.units_of(0, Kind::Knight).len(), 1);
+        assert_eq!(g.units_of(0, Kind::Chariot).len(), 1);
+        assert_eq!(g.units_of(0, Kind::BatteringRam).len(), 1);
+        assert_eq!(g.units_of(0, Kind::Catapult).len(), 1);
     }
 
     #[test]
@@ -4816,6 +5001,61 @@ mod tests {
     }
 
     #[test]
+    fn preacher_converts_enemy_unit_and_has_a_cooldown() {
+        let mut g = Game::new(22);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let preacher = g.spawn_unit(Kind::Preacher, 0, p);
+        // A second Preacher has no auto-attack, so it stays put while converted.
+        let target = g.spawn_unit(Kind::Preacher, 1, p + vec2(2.0, 0.0));
+        let spare = g.spawn_unit(Kind::Preacher, 1, p + vec2(0.0, 2.0));
+        g.rebuild_blocked();
+        g.issue_command(&[preacher], Command::Convert(target), 0);
+        assert_eq!(g.entity(preacher).unwrap().task.kind, TaskKind::Convert);
+        step(&mut g, CONVERT_TIME + 0.5);
+        assert_eq!(
+            g.entity(target).unwrap().owner,
+            Some(0),
+            "enemy unit was not converted after the channel finished"
+        );
+        assert!(
+            g.entity(preacher).unwrap().convert_cooldown > 0.0,
+            "conversion did not start a cooldown"
+        );
+        // The cooldown blocks an immediate second conversion.
+        g.issue_command(&[preacher], Command::Convert(spare), 0);
+        assert_ne!(
+            g.entity(preacher).unwrap().task.kind,
+            TaskKind::Convert,
+            "Preacher converted again during cooldown"
+        );
+        assert_eq!(g.entity(spare).unwrap().owner, Some(1));
+    }
+
+    #[test]
+    fn damage_interrupts_preacher_conversion() {
+        let mut g = Game::new(22);
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let preacher = g.spawn_unit(Kind::Preacher, 0, p);
+        let target = g.spawn_unit(Kind::Preacher, 1, p + vec2(2.0, 0.0));
+        g.rebuild_blocked();
+        g.issue_command(&[preacher], Command::Convert(target), 0);
+        step(&mut g, 1.0);
+        assert!(
+            g.entity(preacher).unwrap().convert_progress > 0.0,
+            "conversion never started channeling"
+        );
+        g.damage(preacher, 5.0, 1);
+        assert_eq!(
+            g.entity(preacher).unwrap().task.kind,
+            TaskKind::Idle,
+            "taking damage did not interrupt the channel"
+        );
+        assert_eq!(g.entity(target).unwrap().owner, Some(1));
+    }
+
+    #[test]
     fn preacher_heals_wounded_ally_and_ignores_enemies() {
         let mut g = Game::new(22);
         let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
@@ -4840,34 +5080,34 @@ mod tests {
     }
 
     #[test]
-    fn barracks_trains_horse_carriages() {
+    fn stable_trains_horse_carriages() {
         let mut g = Game::new(23);
         g.players[0].resources = [1000; 4];
         let tc = g.buildings_of(0, Kind::TownCenter)[0];
         let pos = g.entity(tc).unwrap().pos;
-        let tile = g.find_spot_near(Kind::Barracks, pos).unwrap();
-        let barracks = g.spawn_building(Kind::Barracks, 0, tile, true);
+        let tile = g.find_spot_near(Kind::Stable, pos).unwrap();
+        let stable = g.spawn_building(Kind::Stable, 0, tile, true);
         g.rebuild_blocked();
         assert!(Kind::Chariot.is_cavalry());
-        assert!(g.train(barracks, Kind::Chariot));
+        assert!(g.train(stable, Kind::Chariot));
         step(&mut g, 20.0);
         assert_eq!(g.units_of(0, Kind::Chariot).len(), 1);
     }
 
     #[test]
-    fn barracks_trains_siege_vehicles() {
+    fn siege_workshop_trains_siege_vehicles() {
         let mut g = Game::new(24);
         g.players[0].resources = [1000; 4];
         let tc = g.buildings_of(0, Kind::TownCenter)[0];
         let pos = g.entity(tc).unwrap().pos;
-        let tile = g.find_spot_near(Kind::Barracks, pos).unwrap();
-        let barracks = g.spawn_building(Kind::Barracks, 0, tile, true);
+        let tile = g.find_spot_near(Kind::SiegeWorkshop, pos).unwrap();
+        let siege = g.spawn_building(Kind::SiegeWorkshop, 0, tile, true);
         g.rebuild_blocked();
         assert!(Kind::BatteringRam.is_military());
         assert!(Kind::Catapult.is_military());
-        assert!(g.train(barracks, Kind::BatteringRam));
+        assert!(g.train(siege, Kind::BatteringRam));
         g.players[0].resources = [1000; 4];
-        assert!(g.train(barracks, Kind::Catapult));
+        assert!(g.train(siege, Kind::Catapult));
         step(&mut g, 60.0);
         assert_eq!(g.units_of(0, Kind::BatteringRam).len(), 1);
         assert_eq!(g.units_of(0, Kind::Catapult).len(), 1);

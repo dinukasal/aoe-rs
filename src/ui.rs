@@ -132,7 +132,8 @@ pub fn top_bar_h() -> f32 {
 /// Height of the bottom command panel.
 pub fn bottom_h() -> f32 {
     if compact() {
-        132.0
+        // Three rows of five buttons fit the villager build menu.
+        174.0
     } else {
         168.0 * hud_scale()
     }
@@ -417,7 +418,8 @@ fn draw_btn(
         return hover && clicked && enabled;
     }
     let s = hud_scale();
-    center_text(title, r.x + r.w / 2.0, r.y + 22.0 * s, 15.0 * s, fg);
+    let title_size = fit_text_size(title, r.w - 10.0 * s, 15.0 * s, 8.0 * s);
+    center_text(title, r.x + r.w / 2.0, r.y + 22.0 * s, title_size, fg);
     draw_text(
         hot,
         r.x + 5.0 * s,
@@ -915,6 +917,9 @@ fn draw_bottom_panel(
                         (Kind::House, "Q"),
                         (Kind::Farm, "F"),
                         (Kind::Barracks, "W"),
+                        (Kind::ArcheryRange, "A"),
+                        (Kind::Stable, "S"),
+                        (Kind::SiegeWorkshop, "D"),
                         (Kind::TownCenter, "E"),
                         (Kind::WatchTower, "R"),
                         (Kind::Dock, "T"),
@@ -961,13 +966,31 @@ fn draw_bottom_panel(
                 Kind::Barracks => {
                     for (kind, hot) in [
                         (Kind::Militia, "Q"),
-                        (Kind::Archer, "W"),
-                        (Kind::Spearman, "E"),
-                        (Kind::Knight, "R"),
-                        (Kind::HorseArcher, "T"),
-                        (Kind::Chariot, "Y"),
-                        (Kind::BatteringRam, "U"),
-                        (Kind::Catapult, "I"),
+                        (Kind::Spearman, "W"),
+                    ] {
+                        train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
+                    }
+                }
+                Kind::ArcheryRange => {
+                    for (kind, hot) in [
+                        (Kind::Archer, "Q"),
+                        (Kind::HorseArcher, "W"),
+                    ] {
+                        train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
+                    }
+                }
+                Kind::Stable => {
+                    for (kind, hot) in [
+                        (Kind::Knight, "Q"),
+                        (Kind::Chariot, "W"),
+                    ] {
+                        train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
+                    }
+                }
+                Kind::SiegeWorkshop => {
+                    for (kind, hot) in [
+                        (Kind::BatteringRam, "Q"),
+                        (Kind::Catapult, "W"),
                     ] {
                         train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
                     }
@@ -1166,6 +1189,23 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
         if first.owner == Some(g.player) && first.is_repairable() && first.hp < first.max_hp {
             hud_text(
                 "Right-click with villagers to repair",
+                pos.x,
+                pos.y + 58.0 * s,
+                12.0,
+                Color::new(0.72, 0.68, 0.55, 1.0),
+            );
+        }
+        if first.kind == Kind::Preacher && first.owner == Some(g.player) {
+            let hint = if first.convert_cooldown > 0.0 {
+                format!(
+                    "Converting ready in {:.0}s",
+                    first.convert_cooldown.ceil()
+                )
+            } else {
+                "Right-click an enemy unit to convert it".to_string()
+            };
+            hud_text(
+                &hint,
                 pos.x,
                 pos.y + 58.0 * s,
                 12.0,
@@ -2579,7 +2619,7 @@ pub fn draw_help() {
             "Double-tap the map to move there; double-tap a resource, enemy or damaged building to gather, attack, build or repair.",
             "Pan the map by dragging with two fingers; pinch with two fingers or use the - + buttons to zoom.",
             "Tap the ? button in the top bar for these controls again.",
-            "Villagers gather berries, wood, gold and stone; drop at the Town Center. Build houses for population, barracks for soldiers and towers to defend.",
+            "Villagers gather berries, wood, gold and stone; drop at the Town Center. Build houses for population, barracks for infantry, an archery range for archers, a stable for cavalry, a siege workshop for siege engines and towers to defend.",
             "Advance ages at the Town Center to strengthen your army. Complete the mission objective to win; if your Town Center falls you are defeated.",
             "The game autosaves while you play and when you open the menu: choose LOAD GAME to continue from the latest save.",
             "Top-bar buttons: pause ||, speed, menu (save / load / stats), zoom - + and ? help.",
@@ -2630,12 +2670,15 @@ pub fn draw_help() {
         "",
         "Villagers gather food from berries, wood from trees,",
         "gold and stone from mines, and drop it at the Town Center.",
-        "Build houses for population, barracks for soldiers, and",
-        "watch towers to defend; advance through the ages to",
+        "Build houses for population, barracks for infantry, an archery",
+        "range for archers, a stable for cavalry, a siege workshop for",
+        "siege engines, and watch towers to defend; advance through the ages to",
         "strengthen your army. Rally a Town Center onto a resource",
         "and new villagers start gathering it. Damaged buildings and",
         "military vehicles can be repaired: select a villager and right-click",
         "the target (costs half of its original price per full repair).",
+        "Preachers heal wounded allies and convert enemy units: right-click",
+        "an enemy unit to channel; moving or taking damage interrupts it.",
         "",
         "Complete the mission objective to win.",
         "If your Town Center is destroyed, you are defeated.",
