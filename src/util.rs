@@ -212,18 +212,11 @@ pub fn draw_ellipse_ring(c: Vec2, rx: f32, ry: f32, thickness: f32, color: Color
     }
 }
 
-/// Filled ellipse via a horizontal-line approximation (works with any zoom).
+/// Filled ellipse.
 pub fn draw_ellipse_fill(c: Vec2, rx: f32, ry: f32, color: Color) {
-    let steps = 18;
-    for i in 0..steps {
-        let t = (i as f32 + 0.5) / steps as f32; // 0..1 vertical
-        let y = c.y - ry + t * 2.0 * ry;
-        let k = 1.0 - ((y - c.y) / ry).powi(2);
-        if k <= 0.0 {
-            continue;
-        }
-        let half = rx * k.sqrt();
-        draw_line(c.x - half, y, c.x + half, y, 1.5, color);
+    let p = |k: i32| c + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 20.0) * vec2(rx, ry);
+    for k in 1..19 {
+        draw_triangle(p(0), p(k), p(k + 1), color);
     }
 }
 

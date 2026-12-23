@@ -1,6 +1,6 @@
 # Age of Rust
 
-A playable isometric real-time strategy game in the spirit of **Age of Empires**, written entirely in Rust with [macroquad](https://macroquad.rs). All art is drawn procedurally at runtime, so no copyrighted game assets are needed.
+A playable isometric real-time strategy game in the spirit of **Age of Empires**, written entirely in Rust with [macroquad](https://macroquad.rs). All art is generated in code at runtime (shaded 3D models for units, vehicles, ships and buildings, and a shader for the ground and water), so no copyrighted game assets are needed.
 
 ![screenshot](screenshot.png)
 
@@ -116,7 +116,11 @@ src/
   levels.rs  campaign level definitions and persisted progress
   player.rs  resources and age progression
   ai.rs      computer opponent
-  render.rs  procedural isometric renderer
+  render.rs  isometric scene: draw order, resources, effects, overlays
+  model.rs   lit 3D primitives projected onto the isometric view
+  units.rs   models and animation for people, horses, siege engines and ships
+  buildings.rs  building models
+  ground.rs  ground, water and fog-of-war shaders
   ui.rs      HUD, menus and overlays
   util.rs    isometric camera math, RNG, palette and draw helpers
 ```
@@ -129,7 +133,9 @@ The simulation is independent of the renderer, which is why it can be tested hea
 cargo test
 ```
 
-87 tests cover pathfinding, world generation, long rivers linking every base region for warships, farm builders auto-harvesting their new field, tall-building click picking, split military production buildings, AI building the full military line, Preacher conversion and interruption, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, transport boarding/unloading and capacity, the War Galleon's size, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
+To eyeball the art, `AOE_SCREEN=gallery AOE_SCREENSHOT=out.png cargo run --release` renders one of every unit and building (`gallery-sea` for ships; `AOE_ZOOM` sets the zoom).
+
+91 tests cover pathfinding, world generation, long rivers linking every base region for warships, farm builders auto-harvesting their new field, tall-building click picking, split military production buildings, AI building the full military line, Preacher conversion and interruption, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, transport boarding/unloading and capacity, the War Galleon's size, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
 
 ## Prior art
 

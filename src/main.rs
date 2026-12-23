@@ -1,16 +1,20 @@
 //! Age of Rust - an isometric RTS in the spirit of Age of Empires.
 
 mod ai;
+mod buildings;
 mod entity;
 mod game;
+mod ground;
 mod levels;
 mod map;
+mod model;
 mod music;
 mod player;
 mod render;
 mod sfx;
 mod storage;
 mod ui;
+mod units;
 mod util;
 
 use macroquad::prelude::*;
@@ -61,6 +65,58 @@ fn random_seed() -> u64 {
     t ^ 0x9E37_79B9_7F4A_7C15
 }
 
+/// Fills the start area with one of everything (see AOE_SCREEN).
+fn gallery(game: &mut Game, cam: &mut Camera) {
+    let c = vec2(MAP_W as f32 / 2.0, MAP_H as f32 / 2.0).floor();
+    let sea = std::env::var("AOE_SCREEN").is_ok_and(|v| v == "gallery-sea");
+    let zoom = std::env::var("AOE_ZOOM").ok().and_then(|v| v.parse().ok());
+    *game = Game::new_with_opponents(1, game::MapKind::ALL[0], 3);
+    // Keep the rival bases so that nobody has won yet.
+    game.entities.retain(|e| e.kind == Kind::TownCenter);
+    game.ais.clear();
+    game.selected.clear();
+    for y in 0..MAP_H {
+        for x in 0..MAP_W {
+            let wet = sea && (y as f32) < c.y + 4.0;
+            game.map.set(x, y, if wet { map::Terrain::Water } else { map::Terrain::Grass });
+        }
+    }
+    game.ford.fill(false);
+    // Rows run across the screen: +x -y is right, +x +y is down.
+    let at = |right: f32, down: f32| c + vec2(right + down, down - right);
+    if sea {
+        for (i, kind) in [Kind::FishingBoat, Kind::TransportShip, Kind::WarShip, Kind::Galleon].into_iter().enumerate() {
+            for turn in 0..3 {
+                let id = game.spawn_unit(kind, turn, at(i as f32 * 2.6 - 4.0, turn as f32 * 2.2 - 4.5));
+                game.entity_mut(id).unwrap().facing = turn as f32 * 2.1;
+            }
+        }
+        game.spawn_building_at_center(Kind::Dock, 0, at(-2.0, 3.0), true);
+    } else {
+        use Kind::*;
+        let troops = [Villager, Militia, Spearman, Archer, Preacher, Knight, HorseArcher, Chariot, BatteringRam, Catapult];
+        for (i, kind) in troops.into_iter().enumerate() {
+            for turn in 0..3 {
+                let id = game.spawn_unit(kind, turn, at(i as f32 * 1.15 - 5.2, turn as f32 * 1.1 + 2.6));
+                game.entity_mut(id).unwrap().facing = turn as f32 * 2.1 + 0.4;
+            }
+        }
+        let halls = [TownCenter, Barracks, ArcheryRange, Stable, SiegeWorkshop, Temple, House, WatchTower, Farm, Gate, Wall, House];
+        for (i, kind) in halls.into_iter().enumerate() {
+            let (col, row) = ((i % 6) as f32, (i / 6) as f32);
+            let id = game.spawn_building_at_center(kind, 0, at(col * 2.4 - 6.0, row * 2.8 - 3.0), i != 11);
+            if i == 11 {
+                game.entity_mut(id).unwrap().build_progress = 0.6;
+            }
+        }
+        for (i, kind) in [Tree, Tree, Tree, Tree, BerryBush, GoldMine, StoneMine].into_iter().enumerate() {
+            game.spawn_resource(kind, at(i as f32 - 3.0, 6.2));
+        }
+    }
+    cam.center = if zoom.is_some() && !sea { at(0.0, 3.6) } else { c };
+    cam.zoom = zoom.unwrap_or(1.0);
+}
+
 /// Save the running game into a timestamped autosave slot, replacing the
 /// previous autosave. Works on desktop (files) and in the browser
 /// (localStorage) through `storage`.
@@ -96,6 +152,10 @@ async fn main() {
     if ui::compact() {
         // Phones have tiny CSS pixels; start a bit closer in.
         cam.zoom = 1.6;
+    }
+    // AOE_SCREEN=gallery lines up every unit and building for a visual check.
+    if std::env::var("AOE_SCREEN").is_ok_and(|v| v.starts_with("gallery")) {
+        gallery(&mut game, &mut cam);
     }
     let mut saves: Vec<SaveEntry> = Vec::new();
     let mut difficulty = Difficulty::Medium;

@@ -67,6 +67,12 @@ pub struct Projectile {
     /// Blazing arrow (warships in the Castle Age and later): splashes on hit.
     #[serde(default)]
     pub fire: bool,
+    /// Catapult shot rather than an arrow.
+    #[serde(default)]
+    pub stone: bool,
+    /// Where it was fired from.
+    #[serde(default = "vec2_zero")]
+    pub from: Vec2,
 }
 
 // ---------------------------------------------------------------------------
@@ -1208,6 +1214,7 @@ impl Game {
         if !kind.is_unit() {
             return;
         }
+        self.turn_unit(i, dt);
         let task = self.entities[i].task;
         match task.kind {
             TaskKind::Idle => self.auto_acquire(i),
@@ -1247,6 +1254,21 @@ impl Game {
     // -----------------------------------------------------------------
     // Movement & pathing
     // -----------------------------------------------------------------
+
+    /// Swings a unit's heading towards where it walks or what it works on.
+    fn turn_unit(&mut self, i: usize, dt: f32) {
+        let e = &self.entities[i];
+        let want = e.path_dir().or_else(|| {
+            let t = self.entity(e.task.target?)?;
+            (t.pos - e.pos).try_normalize()
+        });
+        let Some(want) = want else { return };
+        // Heavy hulls and engines come about slowly.
+        let rate = if e.kind.is_naval() || e.kind.is_military_vehicle() { 4.0 } else { 12.0 };
+        let e = &mut self.entities[i];
+        let off = Vec2::from_angle(e.facing).angle_between(want);
+        e.facing += off * (rate * dt).min(1.0);
+    }
 
     fn path_done(&self, i: usize) -> bool {
         self.entities[i].path_i >= self.entities[i].path.len()
@@ -1515,7 +1537,7 @@ impl Game {
                 }
                 let from = self.entities[i].pos;
                 if s.projectile {
-                    self.spawn_projectile(from, tid, atk, owner, fire);
+                    self.spawn_projectile(from, tid, atk, owner, fire, s.siege);
                 } else {
                     self.damage(tid, atk, owner);
                 }
@@ -1904,7 +1926,15 @@ impl Game {
         }
     }
 
-    fn spawn_projectile(&mut self, from: Vec2, target: u32, attack: f32, owner: u32, fire: bool) {
+    fn spawn_projectile(
+        &mut self,
+        from: Vec2,
+        target: u32,
+        attack: f32,
+        owner: u32,
+        fire: bool,
+        stone: bool,
+    ) {
         self.projectiles.push(Projectile {
             pos: from,
             target,
@@ -1913,6 +1943,8 @@ impl Game {
             owner,
             ttl: 3.0,
             fire,
+            stone,
+            from,
         });
     }
 
@@ -1980,7 +2012,7 @@ impl Game {
                 let atk = self.entities[i].atk;
                 self.entities[i].cooldown = s.interval;
                 if s.projectile {
-                    self.spawn_projectile(pos, t, atk, owner, false);
+                    self.spawn_projectile(pos, t, atk, owner, false, false);
                 } else {
                     self.damage(t, atk, owner);
                 }
@@ -3665,6 +3697,22 @@ mod tests {
         let sx = if b.x < MAP_W as f32 * 0.5 { dx } else { -dx };
         let sy = if b.y < MAP_H as f32 * 0.5 { dy } else { -dy };
         b + vec2(sx, sy)
+    }
+
+    #[test]
+    fn units_turn_towards_where_they_walk() {
+        let mut g = Game::new(7);
+        let id = g.spawn_unit(Kind::Militia, 0, g.bases[0] + vec2(4.0, 0.0));
+        for dir in [vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+            let i = g.index_of(id).unwrap();
+            let pos = g.entities[i].pos;
+            g.entities[i].path = vec![pos + dir * 5.0];
+            g.entities[i].path_i = 0;
+            for _ in 0..30 {
+                g.turn_unit(i, 1.0 / 30.0);
+            }
+            assert!(Vec2::from_angle(g.entities[i].facing).dot(dir) > 0.99);
+        }
     }
 
     #[test]

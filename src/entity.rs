@@ -868,6 +868,9 @@ pub struct Entity {
     pub stuck_timer: f32,
     pub last_goal: Vec2,
     pub anim: f32,
+    /// Heading as an angle in world space (0 = +x). Only affects drawing.
+    #[serde(default)]
+    pub facing: f32,
     pub acquire_timer: f32,
     pub attacked_timer: f32,
 }
@@ -905,6 +908,7 @@ impl Entity {
             stuck_timer: 0.0,
             last_goal: pos,
             anim: 0.0,
+            facing: 0.0,
             acquire_timer: 0.0,
             attacked_timer: 0.0,
         }
