@@ -251,6 +251,9 @@ pub fn building_height(kind: Kind) -> f32 {
         Kind::SiegeWorkshop => 64.0,
         Kind::TownCenter => 104.0,
         Kind::Temple => 78.0,
+        Kind::Blacksmith => 56.0,
+        Kind::Market => 52.0,
+        Kind::Wonder => 170.0,
         Kind::WatchTower => 118.0,
         Kind::Dock => 44.0,
         Kind::Wall | Kind::Gate => 34.0,
@@ -262,6 +265,7 @@ pub fn building_height(kind: Kind) -> f32 {
 pub fn chimney(kind: Kind) -> Option<Vec3> {
     match kind {
         Kind::House => Some(vec3(-18.0, -10.0, 54.0)),
+        Kind::Blacksmith => Some(vec3(-24.0, -26.0, 60.0)),
         Kind::Barracks => Some(vec3(36.0, -46.0, 64.0)),
         Kind::TownCenter => Some(vec3(34.0, -20.0, 74.0)),
         Kind::SiegeWorkshop => Some(vec3(-44.0, -44.0, 66.0)),
@@ -284,6 +288,9 @@ pub fn building_model(e: &Entity, origin: Vec2, zoom: f32, time: f32) -> Model {
         Kind::Stable => stable(m, team, time),
         Kind::SiegeWorkshop => siege_workshop(m, team, time),
         Kind::Temple => temple(m, team, time),
+        Kind::Blacksmith => blacksmith(m, team, time),
+        Kind::Market => market(m, team, time),
+        Kind::Wonder => wonder(m, team, time),
         Kind::WatchTower => watch_tower(m, team, time),
         Kind::Dock => dock(m, team, time),
         Kind::Wall => wall(m, team),
@@ -630,6 +637,116 @@ fn temple(m: &mut Model, team: Color, time: f32) {
     }
     m.tube(vec3(0.0, 0.0, 89.0), vec3(0.0, 0.0, 100.0), 1.0, 0.5, gold());
     m.ball(vec3(0.0, 0.0, 95.0), vec3(2.4, 2.4, 2.4), rgb(1.0, 0.94, 0.66));
+}
+
+fn blacksmith(m: &mut Model, team: Color, time: f32) {
+    yard(m, 43.0, rgb(0.42, 0.37, 0.31));
+    let c = rgb(0.58, 0.55, 0.52);
+    m.block(vec3(-31.0, -34.0, 1.0), vec3(-17.0, -20.0, 60.0), shade(c, 0.85));
+    stone_block(m, vec3(-36.0, -36.0, 1.0), vec3(30.0, 6.0, 26.0), c);
+    gable(m, vec2(-36.0, -36.0), vec2(30.0, 6.0), 26.0, 46.0, true, c, SLATE);
+    banner(m, Side::X(30.2), -15.0, 24.0, 14.0, team);
+    // Open forge, breathing with the bellows.
+    let k = 0.75 + 0.25 * (time * 3.0).sin();
+    arch(m, Side::Y(6.2), -12.0, 9.0, 1.5, 19.0, DARK);
+    m.glow(
+        [vec3(-18.0, 6.5, 10.0), vec3(-6.0, 6.5, 10.0), vec3(-4.0, 6.5, 1.5), vec3(-20.0, 6.5, 1.5)],
+        Color::new(1.0, 0.45 * k + 0.1, 0.12, 1.0),
+    );
+    // Anvil on its block, a quench barrel and blades cooling on a rack.
+    m.tube(vec3(-6.0, 24.0, 1.5), vec3(-6.0, 24.0, 8.0), 4.0, 3.6, TIMBER);
+    m.block(vec3(-12.0, 21.5, 8.0), vec3(0.0, 26.5, 12.0), rgb(0.36, 0.38, 0.42));
+    m.tube(vec3(0.0, 24.0, 10.5), vec3(5.0, 24.0, 10.5), 2.0, 0.3, rgb(0.36, 0.38, 0.42));
+    barrel(m, -28.0, 26.0, 1.5);
+    for x in [16.0f32, 34.0] {
+        m.tube(vec3(x, 24.0, 1.5), vec3(x, 24.0, 15.0), 1.1, 1.1, TIMBER);
+    }
+    m.tube(vec3(14.0, 24.0, 13.0), vec3(36.0, 24.0, 13.0), 0.9, 0.9, TIMBER);
+    for k in 0..4 {
+        let x = 18.5 + k as f32 * 4.4;
+        m.tube(vec3(x, 26.5, 2.0), vec3(x, 24.0, 17.0), 0.9, 0.5, rgb(0.76, 0.79, 0.84));
+    }
+}
+
+fn market(m: &mut Model, team: Color, time: f32) {
+    yard(m, 64.0, rgb(0.72, 0.62, 0.45));
+    // Counting house at the back.
+    framed(m, vec3(-56.0, -56.0, 1.0), vec3(12.0, -18.0, 28.0), PLASTER);
+    gable(m, vec2(-56.0, -56.0), vec2(12.0, -18.0), 28.0, 50.0, true, PLASTER, TILES);
+    door(m, Side::Y(-17.8), -22.0, 6.0, 1.5, 19.0, TIMBER);
+    window(m, Side::Y(-17.8), -44.0, 17.0, time);
+    window(m, Side::X(12.2), -37.0, 17.0, time);
+    // Striped stalls with goods laid out beneath.
+    let stall = |m: &mut Model, x: f32, y: f32, cloth: Color, goods: Color| {
+        for (px, py) in [(-15.0f32, -10.0f32), (15.0, -10.0), (-15.0, 10.0), (15.0, 10.0)] {
+            let h = if py < 0.0 { 25.0 } else { 19.0 };
+            m.tube(vec3(x + px, y + py, 1.5), vec3(x + px, y + py, h), 0.9, 0.9, TIMBER);
+        }
+        m.block(vec3(x - 14.0, y - 3.0, 1.5), vec3(x + 14.0, y + 9.0, 9.0), PLANK);
+        for k in 0..6 {
+            m.ball(vec3(x - 11.0 + k as f32 * 4.4, y + 4.0, 10.5), vec3(2.0, 2.0, 2.0), goods);
+        }
+        for k in 0..6 {
+            let a = x - 18.0 + k as f32 * 6.0;
+            let c = if k % 2 == 0 { cloth } else { rgb(0.94, 0.90, 0.80) };
+            m.sheet2(
+                [vec3(a, y + 14.0, 18.0), vec3(a + 6.0, y + 14.0, 18.0), vec3(a + 6.0, y - 12.0, 26.0), vec3(a, y - 12.0, 26.0)],
+                c,
+                shade(c, 0.7),
+            );
+        }
+    };
+    stall(m, 40.0, -30.0, rgb(0.80, 0.56, 0.20), rgb(0.45, 0.65, 0.28));
+    crate_box(m, -48.0, 6.0, 1.5, 5.5);
+    stall(m, -26.0, 34.0, team, rgb(0.86, 0.42, 0.20));
+    stall(m, 32.0, 30.0, team, rgb(0.85, 0.72, 0.30));
+    barrel(m, 4.0, 48.0, 1.5);
+    flag(m, vec3(4.0, 6.0, 1.5), 40.0, 16.0, team, time);
+}
+
+/// A great domed hall on a stepped plinth, with a gilded spire at each corner.
+fn wonder(m: &mut Model, team: Color, time: f32) {
+    let marble = rgb(0.96, 0.93, 0.86);
+    for (k, half) in [86.0f32, 79.0, 72.0].into_iter().enumerate() {
+        let z = k as f32 * 5.0;
+        m.block(vec3(-half, -half, z), vec3(half, half, z + 5.0), shade(marble, 0.82 + 0.06 * k as f32));
+    }
+    let spire = |m: &mut Model, x: f32, y: f32| {
+        m.tube(vec3(x, y, 15.0), vec3(x, y, 92.0), 6.5, 5.0, marble);
+        for z in [40.0f32, 66.0, 90.0] {
+            m.tube(vec3(x, y, z), vec3(x, y, z + 3.0), 8.0, 8.0, gold());
+        }
+        m.tube(vec3(x, y, 93.0), vec3(x, y, 112.0), 6.0, 0.4, team);
+        m.ball(vec3(x, y, 113.0), vec3(1.8, 1.8, 1.8), gold());
+    };
+    spire(m, -62.0, -62.0);
+    spire(m, 62.0, -62.0);
+    spire(m, -62.0, 62.0);
+    m.block(vec3(-52.0, -52.0, 15.0), vec3(52.0, 52.0, 66.0), marble);
+    for s in [Side::Y(52.2), Side::X(52.2)] {
+        arch(m, s, 0.0, 15.0, 15.0, 42.0, gold());
+        arch(m, s, 0.0, 12.0, 15.0, 37.0, DARK);
+        for a in [-37.0f32, 37.0] {
+            arch(m, s, a, 7.0, 20.0, 16.0, shade(marble, 0.6));
+            arch(m, s, a, 7.0, 42.0, 15.0, shade(marble, 0.6));
+        }
+        patch(m, s, -52.0, 52.0, 60.0, 64.0, team);
+    }
+    let k = 0.85 + 0.15 * (time * 4.0).sin();
+    m.glow([vec3(-7.0, 52.6, 36.0), vec3(7.0, 52.6, 36.0), vec3(9.0, 52.6, 15.0), vec3(-9.0, 52.6, 15.0)], shade(GLOW, k));
+    m.block(vec3(-55.0, -55.0, 66.0), vec3(55.0, 55.0, 70.0), gold());
+    m.tube(vec3(0.0, 0.0, 70.0), vec3(0.0, 0.0, 88.0), 34.0, 34.0, marble);
+    m.tube(vec3(0.0, 0.0, 86.0), vec3(0.0, 0.0, 90.0), 36.5, 36.5, gold());
+    let mut last = (37.0f32, 90.0f32);
+    for k in 1..=8 {
+        let a = k as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
+        let next = (37.0 * a.cos(), 90.0 + 46.0 * a.sin());
+        m.tube(vec3(0.0, 0.0, last.1), vec3(0.0, 0.0, next.1), last.0, next.0, rgb(0.98, 0.80, 0.32));
+        last = next;
+    }
+    m.tube(vec3(0.0, 0.0, 135.0), vec3(0.0, 0.0, 158.0), 1.8, 0.5, gold());
+    m.ball(vec3(0.0, 0.0, 146.0), vec3(3.4, 3.4, 3.4), rgb(1.0, 0.95, 0.70));
+    spire(m, 62.0, 62.0);
 }
 
 fn watch_tower(m: &mut Model, team: Color, time: f32) {

@@ -9,6 +9,7 @@ mod levels;
 mod map;
 mod model;
 mod music;
+mod net;
 mod player;
 mod render;
 mod sfx;
@@ -20,14 +21,16 @@ mod util;
 use macroquad::prelude::*;
 
 use ai::Difficulty;
-use entity::{Kind, stats};
-use game::{Command, Game, Outcome, SaveEntry};
+use entity::Kind;
+use game::{Command, Game, MapKind, Order, Outcome, SaveEntry};
 use levels::{CampaignProgress, LEVELS, PROGRESS_FILE};
 use music::{Music, Track};
+use net::Net;
+use player::{Civ, Tech};
 use sfx::{Sfx, SfxEvent};
 use ui::{
     EscapeChoice, EscapeView, LevelChoice, MapChoice, MenuChoice, OutcomeChoice, SavesChoice,
-    SettingsChoice, UiAction,
+    SettingsChoice, UiAction, NetChoice,
 };
 use util::{Camera, MAP_H, MAP_W, Rng};
 
@@ -36,6 +39,7 @@ enum Screen {
     Menu,
     Levels,
     Maps,
+    Multiplayer,
     Saves,
     Settings,
     Playing,
@@ -94,22 +98,22 @@ fn gallery(game: &mut Game, cam: &mut Camera) {
         game.spawn_building_at_center(Kind::Dock, 0, at(-2.0, 3.0), true);
     } else {
         use Kind::*;
-        let troops = [Villager, Militia, Spearman, Archer, Preacher, Knight, HorseArcher, Chariot, BatteringRam, Catapult];
+        let troops = [Villager, Militia, Spearman, Archer, Preacher, Longbowman, AxeThrower, Berserker, Knight, HorseArcher, Mangudai, Chariot, BatteringRam, Catapult];
         for (i, kind) in troops.into_iter().enumerate() {
             for turn in 0..3 {
-                let id = game.spawn_unit(kind, turn, at(i as f32 * 1.15 - 5.2, turn as f32 * 1.1 + 2.6));
+                let id = game.spawn_unit(kind, turn, at(i as f32 * 1.05 - 6.8, turn as f32 * 1.1 + 2.6));
                 game.entity_mut(id).unwrap().facing = turn as f32 * 2.1 + 0.4;
             }
         }
-        let halls = [TownCenter, Barracks, ArcheryRange, Stable, SiegeWorkshop, Temple, House, WatchTower, Farm, Gate, Wall, House];
+        let halls = [TownCenter, Barracks, ArcheryRange, Stable, SiegeWorkshop, Temple, House, WatchTower, Farm, Gate, Wall, House, Blacksmith, Market, Wonder];
         for (i, kind) in halls.into_iter().enumerate() {
-            let (col, row) = ((i % 6) as f32, (i / 6) as f32);
-            let id = game.spawn_building_at_center(kind, 0, at(col * 2.4 - 6.0, row * 2.8 - 3.0), i != 11);
+            let (col, row) = ((i % 8) as f32, (i / 8) as f32);
+            let id = game.spawn_building_at_center(kind, 0, at(col * 2.4 - 8.4, row * 2.8 - 3.0), i != 11);
             if i == 11 {
                 game.entity_mut(id).unwrap().build_progress = 0.6;
             }
         }
-        for (i, kind) in [Tree, Tree, Tree, Tree, BerryBush, GoldMine, StoneMine].into_iter().enumerate() {
+        for (i, kind) in [Relic, Tree, Tree, Tree, BerryBush, GoldMine, StoneMine].into_iter().enumerate() {
             game.spawn_resource(kind, at(i as f32 - 3.0, 6.2));
         }
     }
@@ -148,7 +152,7 @@ async fn main() {
         music.set_muted(true);
     }
     let mut cam = Camera::new();
-    cam.center = game.bases[0];
+    cam.center = game.bases[game.player as usize];
     if ui::compact() {
         // Phones have tiny CSS pixels; start a bit closer in.
         cam.zoom = 1.6;
@@ -160,16 +164,25 @@ async fn main() {
     let mut saves: Vec<SaveEntry> = Vec::new();
     let mut difficulty = Difficulty::Medium;
     let mut opponents = 1u32;
+    let mut civ = Civ::Britons;
+    let mut net_map = MapKind::Lakes;
+    let mut net_message = String::new();
+    // An invitation link goes straight to its lobby.
+    let mut code = net::invited_room().unwrap_or_default();
+    let mut net = (!code.is_empty()).then(|| Net::join(&code, civ));
     let screen_env = std::env::var("AOE_SCREEN").ok();
     let mut screen = if smoke || screenshot.is_some() {
         match screen_env.as_deref() {
             Some("menu") => Screen::Menu,
             Some("levels") => Screen::Levels,
             Some("maps") => Screen::Maps,
+            Some("multiplayer") => Screen::Multiplayer,
             Some("saves") => Screen::Saves,
             Some("settings") => Screen::Settings,
             _ => Screen::Playing,
         }
+    } else if !code.is_empty() {
+        Screen::Multiplayer
     } else {
         Screen::Menu
     };
@@ -207,6 +220,7 @@ async fn main() {
             && screenshot.is_none()
             && game.outcome.is_none()
             && !help
+            && net.is_none()
             && now_t - last_autosave >= 6.0
         {
             write_autosave(&game);
@@ -230,8 +244,90 @@ async fn main() {
             }
         }
 
-        if screen == Screen::Menu {
+        if let Some(n) = &mut net {
+            let (started, alive) = n.poll(&mut game);
+            if let Some(g) = started {
+                game = g;
+                cam = Camera::new();
+                cam.center = game.bases[game.player as usize];
+                drag_start = None;
+                attack_move = false;
+                help = false;
+                escape = None;
+                screen = Screen::Playing;
+            }
+            net_message = n.message.clone();
+            if !alive {
+                let playing = screen == Screen::Playing;
+                if net_message.is_empty() || net_message == net::CONNECTING {
+                    net_message = if playing || n.lobby.is_some() {
+                        "The connection to the game was lost".to_string()
+                    } else {
+                        "Could not reach the multiplayer server".to_string()
+                    };
+                }
+                net = None;
+                // A finished match can still show its result.
+                if playing && game.outcome.is_none() {
+                    screen = Screen::Multiplayer;
+                }
+            }
+        }
+
+        if screen == Screen::Multiplayer {
+            let lobby = net.as_ref().and_then(|n| n.lobby.as_ref());
+            let choice = ui::draw_multiplayer(lobby, &net_message, civ, net_map, &code);
+            if choice != NetChoice::None {
+                sfx.play(SfxEvent::Click);
+            }
+            match choice {
+                NetChoice::Civ(c) => {
+                    civ = c;
+                    if let Some(n) = &net {
+                        n.set_civ(c);
+                    }
+                }
+                NetChoice::Map(m) => net_map = m,
+                NetChoice::Create => {
+                    // Hang up first: there is only one line.
+                    drop(net.take());
+                    net = Some(Net::create(net_map, civ));
+                }
+                NetChoice::Digit(d) if code.len() < 6 => {
+                    code.push(d);
+                    if code.len() == 6 {
+                        drop(net.take());
+                        net = Some(Net::join(&code, civ));
+                    }
+                }
+                NetChoice::Erase => {
+                    code.pop();
+                }
+                NetChoice::CopyInvite => {
+                    if let Some(l) = lobby {
+                        net::copy_invite(&l.code);
+                    }
+                }
+                NetChoice::Begin => {
+                    if let Some(n) = &net {
+                        n.begin();
+                    }
+                }
+                NetChoice::Back => {
+                    net_message.clear();
+                    code.clear();
+                    if net.take().is_none_or(|n| n.lobby.is_none()) {
+                        screen = Screen::Menu;
+                    }
+                }
+                NetChoice::Digit(_) | NetChoice::None => {}
+            }
+        } else if screen == Screen::Menu {
             match ui::draw_menu() {
+                MenuChoice::Multiplayer => {
+                    sfx.play(SfxEvent::Click);
+                    screen = Screen::Multiplayer;
+                }
                 MenuChoice::Campaign => {
                     sfx.play(SfxEvent::Click);
                     screen = Screen::Levels;
@@ -278,7 +374,7 @@ async fn main() {
                                 sfx.play(SfxEvent::Click);
                                 loaded.notify("Game loaded");
                                 cam = Camera::new();
-                                cam.center = loaded.selection_center().unwrap_or(loaded.bases[0]);
+                                cam.center = loaded.selection_center().unwrap_or(loaded.bases[loaded.player as usize]);
                                 cam.clamp();
                                 game = loaded;
                                 drag_start = None;
@@ -304,7 +400,7 @@ async fn main() {
                     sfx.play(SfxEvent::Click);
                     game = Game::new_level_with_seed(i, random_seed());
                     cam = Camera::new();
-                    cam.center = game.bases[0];
+                    cam.center = game.bases[game.player as usize];
                     drag_start = None;
                     attack_move = false;
                     screen = Screen::Playing;
@@ -316,13 +412,13 @@ async fn main() {
                 LevelChoice::None => {}
             }
         } else if screen == Screen::Maps {
-            match ui::draw_map_select(difficulty, opponents) {
+            match ui::draw_map_select(difficulty, opponents, civ) {
                 MapChoice::Start(kind) => {
                     sfx.play(SfxEvent::Click);
-                    game = Game::new_with_opponents(random_seed(), kind, opponents);
+                    game = Game::new_skirmish(random_seed(), kind, opponents, civ);
                     game.set_ai_difficulty(difficulty);
                     cam = Camera::new();
-                    cam.center = game.bases[0];
+                    cam.center = game.bases[game.player as usize];
                     drag_start = None;
                     attack_move = false;
                     screen = Screen::Playing;
@@ -333,14 +429,18 @@ async fn main() {
                     let mut rng = Rng::new(seed ^ 0xA5A5_5A5A_C3C3_3C3C);
                     let kind =
                         game::MapKind::ALL[rng.range(0, game::MapKind::ALL.len() as i32) as usize];
-                    game = Game::new_with_opponents(seed, kind, opponents);
+                    game = Game::new_skirmish(seed, kind, opponents, civ);
                     game.set_ai_difficulty(difficulty);
                     game.notify(format!("Map: {}", kind.name()));
                     cam = Camera::new();
-                    cam.center = game.bases[0];
+                    cam.center = game.bases[game.player as usize];
                     drag_start = None;
                     attack_move = false;
                     screen = Screen::Playing;
+                }
+                MapChoice::Civ(c) => {
+                    sfx.play(SfxEvent::Click);
+                    civ = c;
                 }
                 MapChoice::Difficulty(d) => {
                     sfx.play(SfxEvent::Click);
@@ -361,7 +461,7 @@ async fn main() {
                 || is_key_down(KeyCode::RightSuper)
                 || is_key_down(KeyCode::LeftControl)
                 || is_key_down(KeyCode::RightControl);
-            if is_key_pressed(KeyCode::F5) || (mod_key && is_key_pressed(KeyCode::S)) {
+            if net.is_none() && (is_key_pressed(KeyCode::F5) || (mod_key && is_key_pressed(KeyCode::S))) {
                 let path = Game::new_save_path();
                 match game.save_to_file(&path) {
                     Ok(()) => {
@@ -371,13 +471,13 @@ async fn main() {
                     Err(e) => game.notify(format!("Save failed: {e}")),
                 }
             }
-            if is_key_pressed(KeyCode::F9) || (mod_key && is_key_pressed(KeyCode::O)) {
+            if net.is_none() && (is_key_pressed(KeyCode::F9) || (mod_key && is_key_pressed(KeyCode::O))) {
                 match Game::newest_save() {
                     Some(path) => match Game::load_from_file(&path) {
                         Ok(mut loaded) => {
                             sfx.play(SfxEvent::Click);
                             loaded.notify("Game loaded");
-                            cam.center = loaded.selection_center().unwrap_or(loaded.bases[0]);
+                            cam.center = loaded.selection_center().unwrap_or(loaded.bases[loaded.player as usize]);
                             cam.clamp();
                             game = loaded;
                             drag_start = None;
@@ -404,13 +504,19 @@ async fn main() {
                 } else if attack_move {
                     attack_move = false;
                 } else if game.outcome.is_none() {
-                    write_autosave(&game);
+                    if net.is_none() {
+                        write_autosave(&game);
+                    }
                     last_autosave = macroquad::time::get_time();
                     saves = Game::list_saves();
                     escape = Some(EscapeView::Main);
                 }
             }
 
+            // A shared match runs on whatever menu this player has open.
+            if let Some(n) = &mut net {
+                n.advance(&mut game, dt);
+            }
             if !help {
                 if escape.is_none() {
                     pan_camera(&mut cam, dt, mouse);
@@ -450,13 +556,15 @@ async fn main() {
                     cam.clamp();
                     game.mouse_world = cam.screen_to_world(mouse);
 
-                    if is_key_pressed(KeyCode::P) {
+                    if net.is_none() && is_key_pressed(KeyCode::P) {
                         game.paused = !game.paused;
                     }
                     if !game.paused && game.outcome.is_none() {
                         let steps = game.speed.round().max(1.0) as i32;
-                        for _ in 0..steps {
-                            game.update(dt);
+                        if net.is_none() {
+                            for _ in 0..steps {
+                                game.update(dt);
+                            }
                         }
                         handle_game_input(
                             &mut game,
@@ -507,7 +615,9 @@ async fn main() {
                     for a in actions {
                         match a {
                             UiAction::Menu => {
-                                write_autosave(&game);
+                                if net.is_none() {
+                                    write_autosave(&game);
+                                }
                                 last_autosave = macroquad::time::get_time();
                                 saves = Game::list_saves();
                                 escape = Some(EscapeView::Main);
@@ -542,6 +652,7 @@ async fn main() {
                         EscapeChoice::MainMenu => {
                             sfx.play(SfxEvent::Click);
                             escape = None;
+                            net = None;
                             screen = Screen::Menu;
                         }
                         EscapeChoice::Load(i) => {
@@ -552,7 +663,7 @@ async fn main() {
                                         loaded.notify("Game loaded");
                                         cam = Camera::new();
                                         cam.center =
-                                            loaded.selection_center().unwrap_or(loaded.bases[0]);
+                                            loaded.selection_center().unwrap_or(loaded.bases[loaded.player as usize]);
                                         cam.clamp();
                                         game = loaded;
                                         drag_start = None;
@@ -581,10 +692,14 @@ async fn main() {
                             sfx.play(SfxEvent::Click);
                             game = match game.level_id {
                                 Some(i) => Game::new_level_with_seed(i, random_seed()),
-                                None => Game::new(random_seed()),
+                                None => {
+                                    let mut g = Game::new_skirmish(random_seed(), game.map_kind, opponents, civ);
+                                    g.set_ai_difficulty(difficulty);
+                                    g
+                                }
                             };
                             cam = Camera::new();
-                            cam.center = game.bases[0];
+                            cam.center = game.bases[game.player as usize];
                             drag_start = None;
                             attack_move = false;
                         }
@@ -594,7 +709,7 @@ async fn main() {
                                 if i + 1 < LEVELS.len() {
                                     game = Game::new_level_with_seed(i + 1, random_seed());
                                     cam = Camera::new();
-                                    cam.center = game.bases[0];
+                                    cam.center = game.bases[game.player as usize];
                                     drag_start = None;
                                     attack_move = false;
                                 }
@@ -602,6 +717,7 @@ async fn main() {
                         }
                         OutcomeChoice::Menu => {
                             sfx.play(SfxEvent::Click);
+                            net = None;
                             screen = if game.level_id.is_some() {
                                 Screen::Levels
                             } else {
@@ -737,23 +853,8 @@ fn handle_game_input(
                     let tiles =
                         game::wall_tiles_between(cam.screen_to_world(start), game.mouse_world);
                     let builders = builder_ids(game);
-                    let mut placed: Vec<u32> = Vec::new();
-                    for t in tiles {
-                        let broke = !game.players[0].can_afford(&stats(Kind::Wall).cost);
-                        if broke {
-                            break;
-                        }
-                        if let Some(fid) = game.place_building(Kind::Wall, 0, t) {
-                            placed.push(fid);
-                        }
-                    }
-                    if !builders.is_empty() {
-                        for (k, fid) in placed.iter().enumerate() {
-                            let v = builders[k % builders.len()];
-                            game.issue_command(&[v], Command::Build(*fid), 0);
-                        }
-                    }
-                    if !shift && !placed.is_empty() {
+                    game.order(Order::Place { kind, tiles, builders });
+                    if !shift {
                         game.placement = None;
                     }
                 }
@@ -762,12 +863,15 @@ fn handle_game_input(
         }
         if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
             let tile = game.placement_tile();
-            if let Some(fid) = game.place_building(kind, 0, tile) {
+            let p = &game.players[game.player as usize];
+            if !game.can_place(kind, tile) {
+                game.notify_error("Cannot build there");
+            } else if !p.can_afford(&p.cost(kind)) {
+                game.notify_error("Not enough resources");
+            } else {
                 let builders = builder_ids(game);
-                game.issue_command(&builders, Command::Build(fid), 0);
-                if shift {
-                    game.placement = Some(kind);
-                } else {
+                game.order(Order::Place { kind, tiles: vec![tile], builders });
+                if !shift {
                     game.placement = None;
                 }
             }
@@ -781,7 +885,7 @@ fn handle_game_input(
             *attack_move = false;
         } else if is_mouse_button_pressed(MouseButton::Left) && !over_ui {
             let ids = game.selected.clone();
-            game.issue_command(&ids, Command::AttackMove(game.mouse_world), 0);
+            command(game, &ids, Command::AttackMove(game.mouse_world));
             *attack_move = false;
         }
         return;
@@ -845,10 +949,14 @@ fn builder_ids(game: &Game) -> Vec<u32> {
         .copied()
         .filter(|id| {
             game.entity(*id)
-                .map(|e| e.kind == Kind::Villager && e.owner == Some(0))
+                .map(|e| e.kind == Kind::Villager && e.owner == Some(game.player))
                 .unwrap_or(false)
         })
         .collect()
+}
+
+fn command(game: &mut Game, ids: &[u32], cmd: Command) {
+    game.order(Order::Units { ids: ids.to_vec(), cmd });
 }
 
 fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
@@ -862,7 +970,7 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     // its rally point; a rally on a resource sends trained villagers there.
     let has_building = selected.iter().any(|id| {
         game.entity(*id)
-            .map(|e| e.owner == Some(0) && e.kind.is_building())
+            .map(|e| e.owner == Some(game.player) && e.kind.is_building())
             .unwrap_or(false)
     });
     if has_building {
@@ -870,13 +978,13 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
         match target_info {
             None => {
                 for id in &selected {
-                    game.set_rally(*id, game.mouse_world);
+                    game.order(Order::Rally { building: *id, pos: game.mouse_world });
                 }
                 return;
             }
             Some((kind, pos)) if kind.is_resource() => {
                 for id in &selected {
-                    game.set_rally(*id, pos);
+                    game.order(Order::Rally { building: *id, pos: pos });
                 }
                 return;
             }
@@ -889,38 +997,55 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     let target_info = target.and_then(|tid| game.entity(tid).map(|e| (tid, e.kind, e.owner)));
     let has_soldier = selected.iter().any(|id| {
         game.entity(*id)
-            .map(|e| e.owner == Some(0) && e.kind.is_unit() && !e.kind.is_naval())
+            .map(|e| e.owner == Some(game.player) && e.kind.is_unit() && !e.kind.is_naval())
             .unwrap_or(false)
     });
     if let Some((tid, kind, owner)) = target_info {
-        if owner == Some(0) && kind.is_transport() && has_soldier {
-            game.issue_command(&selected, Command::Board(tid), 0);
+        if owner == Some(game.player) && kind.is_transport() && has_soldier {
+            command(game, &selected, Command::Board(tid));
             return;
         }
     }
     let transport = selected.iter().copied().find(|id| {
         game.entity(*id)
-            .map(|e| e.owner == Some(0) && e.kind.is_transport() && !e.passengers.is_empty())
+            .map(|e| e.owner == Some(game.player) && e.kind.is_transport() && !e.passengers.is_empty())
             .unwrap_or(false)
     });
     if let Some(tid) = transport {
         let clicked_transport = target_info.map(|(_, k, _)| k.is_transport()).unwrap_or(false);
         if game.is_land_point(game.mouse_world) && !clicked_transport {
-            game.issue_command(&[tid], Command::Unload(game.mouse_world), 0);
+            command(game, &[tid], Command::Unload(game.mouse_world));
             return;
+        }
+    }
+
+    // Preachers fetch relics and bring them to a Temple.
+    if let Some((tid, kind, owner)) = target_info {
+        let fetch = kind == Kind::Relic;
+        let home = kind == Kind::Temple && owner == Some(game.player);
+        let preachers: Vec<u32> = selected_ids_of(game, Kind::Preacher)
+            .into_iter()
+            .filter(|id| fetch || (home && game.carried_relic(*id).is_some()))
+            .collect();
+        if !preachers.is_empty() {
+            command(game, &preachers, Command::Relic(tid));
+            return;
+        }
+        if fetch {
+            game.notify_error("Only a Preacher can carry a relic");
         }
     }
 
     // Preachers convert enemy units. If soldiers are selected too, split the
     // order: Preachers channel while the rest attack.
     if let Some((tid, t)) = target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
-        if t.owner.is_some() && t.owner != Some(0) && t.kind.is_unit() && !t.kind.is_naval() {
+        if t.owner.is_some() && t.owner != Some(game.player) && t.kind.is_unit() && !t.kind.is_naval() {
             let preachers: Vec<u32> = selected
                 .iter()
                 .copied()
                 .filter(|id| {
                     game.entity(*id)
-                        .map(|e| e.owner == Some(0) && e.kind == Kind::Preacher)
+                        .map(|e| e.owner == Some(game.player) && e.kind == Kind::Preacher)
                         .unwrap_or(false)
                 })
                 .collect();
@@ -930,15 +1055,15 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
                     .copied()
                     .filter(|id| !preachers.contains(id))
                     .collect();
-                game.issue_command(&preachers, Command::Convert(tid), 0);
+                command(game, &preachers, Command::Convert(tid));
                 if !others.is_empty() {
-                    game.issue_command(&others, Command::Attack(tid), 0);
+                    command(game, &others, Command::Attack(tid));
                 }
                 return;
             }
         }
         if t.owner.is_some()
-            && t.owner != Some(0)
+            && t.owner != Some(game.player)
             && t.kind.is_building()
             && selected.iter().all(|id| {
                 game.entity(*id)
@@ -952,9 +1077,9 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     }
 
     let cmd = match target.and_then(|tid| game.entity(tid).map(|e| (tid, e))) {
-        Some((tid, t)) if t.owner.is_some() && t.owner != Some(0) => Command::Attack(tid),
+        Some((tid, t)) if t.owner.is_some() && t.owner != Some(game.player) => Command::Attack(tid),
         Some((tid, t))
-            if t.owner == Some(0)
+            if t.owner == Some(game.player)
                 && t.kind.is_unit()
                 && !t.dead
                 && selected.iter().any(|id| {
@@ -967,7 +1092,7 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
         }
         Some((tid, t)) if t.kind.is_resource() => Command::Gather(tid),
         Some((tid, t))
-            if t.owner == Some(0)
+            if t.owner == Some(game.player)
                 && t.is_repairable()
                 && t.hp < t.max_hp
                 && selected.iter().any(|id| {
@@ -978,11 +1103,11 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
         {
             Command::Repair(tid)
         }
-        Some((tid, t)) if t.owner == Some(0) && t.kind == Kind::Farm => Command::Gather(tid),
-        Some((tid, t)) if t.owner == Some(0) && t.is_foundation() => Command::Build(tid),
+        Some((tid, t)) if t.owner == Some(game.player) && t.kind == Kind::Farm => Command::Gather(tid),
+        Some((tid, t)) if t.owner == Some(game.player) && t.is_foundation() => Command::Build(tid),
         _ => Command::Move(game.mouse_world),
     };
-    game.issue_command(&selected, cmd, 0);
+    command(game, &selected, cmd);
 }
 
 // ---------------------------------------------------------------------------
@@ -992,12 +1117,12 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
 fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
     if is_key_pressed(KeyCode::X) {
         let ids = game.selected.clone();
-        game.issue_command(&ids, Command::Stop, 0);
+        command(game, &ids, Command::Stop);
     }
     if is_key_pressed(KeyCode::A) {
         let has_military = game.selected.iter().any(|id| {
             game.entity(*id)
-                .map(|e| e.kind.is_military() && e.owner == Some(0))
+                .map(|e| e.kind.is_military() && e.owner == Some(game.player))
                 .unwrap_or(false)
         });
         if has_military {
@@ -1038,8 +1163,15 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
         Some(e) => (e.kind, e.owner),
         None => return,
     };
-    if owner != Some(0) {
+    if owner != Some(game.player) {
         return;
+    }
+    let unique = game.players[game.player as usize].civ.map(|c| c.unique());
+    if let Some((unit, hall)) = unique {
+        if hall == kind && is_key_pressed(KeyCode::E) {
+            let b = selected_ids_of(game, hall)[0];
+            game.order(Order::Train { building: b, kind: unit });
+        }
     }
     match kind {
         Kind::Villager => {
@@ -1076,93 +1208,122 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
             if is_key_pressed(KeyCode::B) {
                 game.placement = Some(Kind::Gate);
             }
+            for (key, kind) in [
+                (KeyCode::V, Kind::Temple),
+                (KeyCode::C, Kind::Blacksmith),
+                (KeyCode::Z, Kind::Market),
+                (KeyCode::N, Kind::Wonder),
+            ] {
+                if is_key_pressed(key) {
+                    match game.build_locked(kind, game.player) {
+                        Some(why) => game.notify_error(why),
+                        None => game.placement = Some(kind),
+                    }
+                }
+            }
         }
         Kind::TownCenter => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(tc) = selected_ids_of(game, Kind::TownCenter).first().copied() {
-                    game.train(tc, Kind::Villager);
+                    game.order(Order::Train { building: tc, kind: Kind::Villager });
                 }
             }
             if is_key_pressed(KeyCode::F) {
                 if let Some(tc) = selected_ids_of(game, Kind::TownCenter).first().copied() {
-                    game.advance_age(tc);
+                    game.order(Order::AdvanceAge(tc));
                 }
             }
         }
         Kind::Barracks => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
-                    game.train(b, Kind::Militia);
+                    game.order(Order::Train { building: b, kind: Kind::Militia });
                 }
             }
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::Barracks).first().copied() {
-                    game.train(b, Kind::Spearman);
+                    game.order(Order::Train { building: b, kind: Kind::Spearman });
                 }
             }
         }
         Kind::ArcheryRange => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::ArcheryRange).first().copied() {
-                    game.train(b, Kind::Archer);
+                    game.order(Order::Train { building: b, kind: Kind::Archer });
                 }
             }
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::ArcheryRange).first().copied() {
-                    game.train(b, Kind::HorseArcher);
+                    game.order(Order::Train { building: b, kind: Kind::HorseArcher });
                 }
             }
         }
         Kind::Stable => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::Stable).first().copied() {
-                    game.train(b, Kind::Knight);
+                    game.order(Order::Train { building: b, kind: Kind::Knight });
                 }
             }
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::Stable).first().copied() {
-                    game.train(b, Kind::Chariot);
+                    game.order(Order::Train { building: b, kind: Kind::Chariot });
                 }
             }
         }
         Kind::SiegeWorkshop => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::SiegeWorkshop).first().copied() {
-                    game.train(b, Kind::BatteringRam);
+                    game.order(Order::Train { building: b, kind: Kind::BatteringRam });
                 }
             }
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::SiegeWorkshop).first().copied() {
-                    game.train(b, Kind::Catapult);
+                    game.order(Order::Train { building: b, kind: Kind::Catapult });
                 }
+            }
+        }
+        Kind::Blacksmith => {
+            for (key, tech) in [
+                (KeyCode::Q, Tech::Weapons),
+                (KeyCode::W, Tech::Arrows),
+                (KeyCode::E, Tech::Armour),
+            ] {
+                if is_key_pressed(key) {
+                    game.order(Order::Research(tech));
+                }
+            }
+        }
+        Kind::Market => {
+            if is_key_pressed(KeyCode::Q) {
+                game.order(Order::Research(Tech::Carts));
             }
         }
         Kind::Temple => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::Temple).first().copied() {
-                    game.train(b, Kind::Preacher);
+                    game.order(Order::Train { building: b, kind: Kind::Preacher });
                 }
             }
         }
         Kind::Dock => {
             if is_key_pressed(KeyCode::Q) {
                 if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
-                    game.train(b, Kind::FishingBoat);
+                    game.order(Order::Train { building: b, kind: Kind::FishingBoat });
                 }
             }
             if is_key_pressed(KeyCode::W) {
                 if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
-                    game.train(b, Kind::WarShip);
+                    game.order(Order::Train { building: b, kind: Kind::WarShip });
                 }
             }
             if is_key_pressed(KeyCode::E) {
                 if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
-                    game.train(b, Kind::TransportShip);
+                    game.order(Order::Train { building: b, kind: Kind::TransportShip });
                 }
             }
             if is_key_pressed(KeyCode::R) {
                 if let Some(b) = selected_ids_of(game, Kind::Dock).first().copied() {
-                    game.train(b, Kind::Galleon);
+                    game.order(Order::Train { building: b, kind: Kind::Galleon });
                 }
             }
         }
@@ -1215,7 +1376,7 @@ fn selected_ids_of(game: &Game, kind: Kind) -> Vec<u32> {
         .copied()
         .filter(|id| {
             game.entity(*id)
-                .map(|e| e.kind == kind && e.owner == Some(0))
+                .map(|e| e.kind == kind && e.owner == Some(game.player))
                 .unwrap_or(false)
         })
         .collect()
@@ -1235,7 +1396,7 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                 .filter(|id| {
                     game.entity(*id)
                         .map(|e| {
-                            e.owner == Some(0)
+                            e.owner == Some(game.player)
                                 && e.is_complete_building()
                                 && matches!(
                                     e.kind,
@@ -1252,18 +1413,20 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
                 })
                 .collect();
             if let Some(b) = bids.first() {
-                game.train(*b, kind);
+                game.order(Order::Train { building: *b, kind });
             }
         }
         UiAction::Build(kind) => game.placement = Some(kind),
         UiAction::AdvanceAge => {
             if let Some(tc) = selected_ids_of(game, Kind::TownCenter).first().copied() {
-                game.advance_age(tc);
+                game.order(Order::AdvanceAge(tc));
             }
         }
+        UiAction::Research(tech) => game.order(Order::Research(tech)),
+        UiAction::Trade(res, buy) => game.order(Order::Trade { res, buy }),
         UiAction::Stop => {
             let ids = game.selected.clone();
-            game.issue_command(&ids, Command::Stop, 0);
+            command(game, &ids, Command::Stop);
         }
         UiAction::Speed(s) => game.speed = s,
         UiAction::Pause => game.paused = !game.paused,

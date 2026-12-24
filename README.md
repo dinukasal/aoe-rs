@@ -18,6 +18,10 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - **Fishing**: villagers can net fish shoals that touch the shore (right-click a shoal from the bank), and fishing boats work the open sea and drop their catch at a Dock. War galleys rule the water and loose arrows. In the Castle Age their arrows blaze (splashing fire damage) and in the Imperial Age they hit buildings far harder.
 - **Navy**: the Dock also builds the much larger **War Galleon** (a heavy flagship with double the galley's hull and guns) and the **Transport Ship**, which carries up to ten soldiers across the water. Right-click a friendly transport with soldiers to board, then right-click land with the loaded transport to unload.
 - **Four skirmish maps**: Twin Lakes, The Great Sea, Archipelago and Riverlands, each with its own seas, fish and a long winding river network that reaches every base region so warships can travel between them, plus **easy, medium and hard** computer opponents and a choice of **1, 2 or 3 opponents** (up to four players in total, each with its own colour and base).
+- **Online multiplayer** for two to four players in the browser: create a game, share the code or invitation link, and play. Needs the small server in `server/`.
+- **Four peoples** for skirmish and multiplayer: Britons, Franks, Mongols and Vikings, each with its own bonuses and a unique Castle Age unit (Longbowman, Axe Thrower, Mangudai, Berserker).
+- **Blacksmith and Market**: research three levels of weapons, arrows, armour and gathering carts, and buy or sell resources for gold at prices that move with each trade.
+- **New ways to win** outside the campaign: build a **Wonder** (Imperial Age) and keep it standing for 3:20, or have Preachers carry every **relic** to your Temples and hold them that long. Relics in a Temple also earn gold.
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
 - Combat with melee and projectile attacks, armor, Town Center and Watch Tower arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses, military production buildings and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
@@ -66,8 +70,11 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | Q / W | Contextual command-panel hotkeys (Barracks: Militia, Spearman; Archery Range: Archer, Horse Archer; Stable: Knight, Horse Carriage; Siege Workshop: Battering Ram, Catapult) |
 | A / S / D (villager selected) | Place an Archery Range / Stable / Siege Workshop |
 | F (villager selected) | Place a Farm |
-| G / B / V (villager selected) | Place Walls / a Gate / a Temple |
+| G / B (villager selected) | Place Walls / a Gate |
 | A then click | Attack-move with soldiers |
+| V / C / Z / N (villager selected) | Place a Temple / Blacksmith / Market / Wonder |
+| E (military building selected) | Train your people's unique unit |
+| Q / W / E (Blacksmith), Q (Market) | Research |
 | X | Stop selected units |
 | Space + drag | Pan the map |
 | P | Pause |
@@ -117,6 +124,7 @@ src/
   player.rs  resources and age progression
   ai.rs      computer opponent
   render.rs  isometric scene: draw order, resources, effects, overlays
+  net.rs     multiplayer client (browser only)
   model.rs   lit 3D primitives projected onto the isometric view
   units.rs   models and animation for people, horses, siege engines and ships
   buildings.rs  building models
@@ -125,17 +133,29 @@ src/
   util.rs    isometric camera math, RNG, palette and draw helpers
 ```
 
+Multiplayer sends orders, not the world: `server/server.ts` relays everyone's orders in 100 ms turns, and each browser runs the same simulation on them. Checksums are compared every five seconds.
+
 The simulation is independent of the renderer, which is why it can be tested headlessly.
+
+## Multiplayer server
+
+Needs [Bun](https://bun.sh). It serves both the game page and the WebSocket on one port (8791, or `PORT`):
+
+```bash
+./web.sh --build
+bun server/server.ts
+```
 
 ## Tests
 
 ```bash
 cargo test
+bun test server
 ```
 
 To eyeball the art, `AOE_SCREEN=gallery AOE_SCREENSHOT=out.png cargo run --release` renders one of every unit and building (`gallery-sea` for ships; `AOE_ZOOM` sets the zoom).
 
-93 tests cover pathfinding, world generation, long rivers linking every base region for warships, farm builders auto-harvesting their new field, tall-building click picking, split military production buildings, AI building the full military line, Preacher conversion and interruption, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, transport boarding/unloading and capacity, the War Galleon's size, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
+101 tests cover multiplayer copies staying identical, unique units, research, trading, Wonder and relic victories, pathfinding, world generation, long rivers linking every base region for warships, farm builders auto-harvesting their new field, tall-building click picking, split military production buildings, AI building the full military line, Preacher conversion and interruption, gathering and drop-off, population limits, production, construction, repairs (healing damaged buildings with wood, stopping when the wood runs out), combat (melee and arrows), ages, fog of war, victory, AI army creation, AI difficulty scaling, campaign objectives and progression, save/load determinism, rally-to-resource gathering, control groups, under-attack alarms, Watch Tower fire and cost, same-type selection, multi-villager construction, map variants with fish, fishing boats, shore netting by villagers, ships staying on water, Dock production, transport boarding/unloading and capacity, the War Galleon's size, farm gathering and builder hand-off, the new soldier types, the Spearman's anti-cavalry counter, wall enclosure with a passable gate, wall builder chaining, HUD text scaling, the menu and battle music tracks, Temple production, Preacher healing, the Horse Carriage, campaign map variety, multi-opponent skirmishes, siege vehicles and a 5-minute soak simulation.
 
 ## Prior art
 

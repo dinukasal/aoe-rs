@@ -6,9 +6,11 @@ use macroquad::prelude::*;
 
 use crate::ai::Difficulty;
 use crate::entity::*;
-use crate::game::{Game, MapKind, Outcome, SaveEntry};
+use crate::game::{Game, HOLD_TIME, MapKind, Outcome, SaveEntry, player_name};
 use crate::levels::{CampaignProgress, LEVELS};
-use crate::player::Player;
+use crate::net;
+use crate::player::{Civ, Player, TRADE_LOT, Tech};
+use crate::model::alpha;
 use crate::util::{
     Camera as IsoCamera, MAP_H, MAP_W, draw_diamond, gold, panel, parchment, player_color,
 };
@@ -18,6 +20,9 @@ pub enum UiAction {
     Train(Kind),
     Build(Kind),
     AdvanceAge,
+    Research(Tech),
+    /// Buy (true) or sell one lot of a resource at the Market.
+    Trade(Res, bool),
     Stop,
     Speed(f32),
     Pause,
@@ -35,6 +40,7 @@ pub enum MenuChoice {
     None,
     Campaign,
     Skirmish,
+    Multiplayer,
     LoadGame,
     Settings,
 }
@@ -60,8 +66,23 @@ pub enum MapChoice {
     Back,
     Difficulty(Difficulty),
     Opponents(u32),
+    Civ(Civ),
     Start(MapKind),
     Random,
+}
+
+/// Multiplayer screen, before and inside a lobby.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum NetChoice {
+    None,
+    Back,
+    Civ(Civ),
+    Map(MapKind),
+    Create,
+    Digit(char),
+    Erase,
+    CopyInvite,
+    Begin,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -407,7 +428,7 @@ fn draw_btn(
                 &cost_text(cost),
                 r.x + r.w / 2.0,
                 r.y + r.h - 5.0,
-                9.0,
+                fit_text_size(&cost_text(cost), r.w - 4.0, 9.0, 5.0),
                 if enabled {
                     Color::new(0.78, 0.74, 0.62, 1.0)
                 } else {
@@ -513,14 +534,15 @@ fn train_btn(
 ) {
     let s = stats(kind);
     let pop_ok = g.population(g.player) + g.queued_pop(g.player) + s.pop <= g.pop_cap(g.player);
-    let enabled = p.can_afford(&s.cost) && pop_ok;
-    if draw_btn(r, s.name, hot, &s.cost, enabled, mouse, clicked) {
+    let cost = p.cost(kind);
+    let enabled = p.can_afford(&cost) && pop_ok;
+    if draw_btn(r, s.name, hot, &cost, enabled, mouse, clicked) {
         actions.push(UiAction::Train(kind));
     } else if !enabled && contains(r, mouse) && clicked {
         actions.push(UiAction::Notify(format!(
             "Cannot train {}: {}",
             s.name,
-            why_cannot(p, &s.cost, !pop_ok)
+            why_cannot(p, &cost, !pop_ok)
         )));
     }
 }
@@ -528,6 +550,7 @@ fn train_btn(
 /// Build button: on a refused click it explains what is missing.
 fn build_btn(
     actions: &mut Vec<UiAction>,
+    g: &Game,
     p: &Player,
     kind: Kind,
     hot: &str,
@@ -536,15 +559,53 @@ fn build_btn(
     clicked: bool,
 ) {
     let s = stats(kind);
-    let enabled = p.can_afford(&s.cost);
-    if draw_btn(r, s.name, hot, &s.cost, enabled, mouse, clicked) {
+    let cost = p.cost(kind);
+    let locked = g.build_locked(kind, g.player);
+    let enabled = p.can_afford(&cost) && locked.is_none();
+    if draw_btn(r, s.name, hot, &cost, enabled, mouse, clicked) {
         actions.push(UiAction::Build(kind));
+    } else if let (Some(why), true) = (locked, contains(r, mouse) && clicked) {
+        actions.push(UiAction::Notify(why.to_string()));
     } else if !enabled && contains(r, mouse) && clicked {
         actions.push(UiAction::Notify(format!(
             "Cannot build {}: {}",
             s.name,
-            why_cannot(p, &s.cost, false)
+            why_cannot(p, &cost, false)
         )));
+    }
+}
+
+/// Research button for the next level of an improvement.
+fn research_btn(
+    actions: &mut Vec<UiAction>,
+    p: &Player,
+    tech: Tech,
+    hot: &str,
+    r: Rect,
+    mouse: Vec2,
+    clicked: bool,
+) {
+    let level = p.level(tech);
+    let done = level >= Tech::MAX_LEVEL;
+    let cost = if done { [0; 4] } else { tech.cost(level) };
+    let title = match p.research {
+        Some((t, left)) if t == tech => format!("{} {left:.0}s", tech.name()),
+        _ => format!("{} {}/{}", tech.name(), level, Tech::MAX_LEVEL),
+    };
+    let ready = !done && p.research.is_none() && p.age.idx() > level as usize;
+    if draw_btn(r, &title, hot, &cost, ready && p.can_afford(&cost), mouse, clicked) {
+        actions.push(UiAction::Research(tech));
+    } else if contains(r, mouse) && clicked {
+        actions.push(UiAction::Notify(if done {
+            format!("{} are fully improved", tech.name())
+        } else if p.research.is_some() {
+            "Research is already under way".to_string()
+        } else if !ready {
+            let age = [Age::Feudal, Age::Castle, Age::Imperial][level as usize];
+            format!("{} ({}) needs the {}", tech.name(), tech.effect(), age.name())
+        } else {
+            format!("{} ({}): {}", tech.name(), tech.effect(), why_cannot(p, &cost, false))
+        }));
     }
 }
 
@@ -560,6 +621,7 @@ pub fn draw_ui(g: &Game, cam: &IsoCamera) -> Vec<UiAction> {
 
     draw_top_bar(g, mouse, clicked, &mut actions);
     draw_objective(g);
+    draw_holds(g);
     draw_notices(g);
     draw_bottom_panel(g, cam, mouse, clicked, &mut actions);
     if compact() {
@@ -597,6 +659,28 @@ fn draw_objective(g: &Game) {
     }
 }
 
+/// Countdown strips for a standing Wonder or a full set of relics.
+fn draw_holds(g: &Game) {
+    let s = if compact() { 0.8 } else { hud_scale() };
+    let mut y = top_bar_h() + 6.0 * s;
+    for p in &g.players {
+        for (what, t) in [("Wonder", p.wonder_time), ("relics", p.relic_time)] {
+            if t <= 0.0 {
+                continue;
+            }
+            let left = crate::util::format_time((HOLD_TIME - t).max(0.0));
+            let whose = if p.id == g.player { "Your" } else { player_name(p.id) };
+            let text = format!("{whose} {what}: victory in {left}");
+            let size = 16.0 * s;
+            let w = measure_text(&text, None, size as u16, 1.0).width + 24.0 * s;
+            draw_rectangle(8.0, y, w, 24.0 * s, Color::new(0.05, 0.04, 0.03, 0.8));
+            draw_rectangle(8.0, y, w * (t / HOLD_TIME).min(1.0), 24.0 * s, alpha(player_color(p.id), 0.45));
+            draw_text(&text, 8.0 + 12.0 * s, y + 17.0 * s, size, parchment());
+            y += 28.0 * s;
+        }
+    }
+}
+
 fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction>) {
     let w = ui_size().x;
     let s = hud_scale();
@@ -626,7 +710,11 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
     let cap = g.pop_cap(g.player);
     hud_text(&format!("Pop {pop}/{cap}"), x, 24.0 * s, 18.0, parchment());
     x += 92.0 * s;
-    hud_text(p.age.name(), x, 24.0 * s, 18.0, gold());
+    let age = match p.civ {
+        Some(c) => format!("{}  /  {}", p.age.name(), c.name()),
+        None => p.age.name().to_string(),
+    };
+    hud_text(&age, x, 24.0 * s, 18.0, gold());
 
     // Right side: clock + speed + pause + menu.
     let mut rx = w - 10.0 * s;
@@ -634,7 +722,8 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
     let bh = 22.0 * s;
     let by = 7.0 * s;
     let pause_rect = Rect::new(rx - bw, by, bw, bh);
-    if small_btn(
+    let shared = g.outbox.is_some();
+    if !shared && small_btn(
         pause_rect,
         if g.paused { ">" } else { "||" },
         g.paused,
@@ -660,7 +749,9 @@ fn draw_top_bar(g: &Game, mouse: Vec2, clicked: bool, actions: &mut Vec<UiAction
         );
     }
     rx -= 36.0 * s;
-    for sp in [3.0f32, 2.0, 1.0] {
+    // Nobody may pause or speed up a match shared with other people.
+    for sp in if shared { &[][..] } else { &[3.0f32, 2.0, 1.0][..] } {
+        let sp = *sp;
         let r = Rect::new(rx - 30.0 * s, by, 28.0 * s, bh);
         if small_btn(
             r,
@@ -762,7 +853,8 @@ fn draw_top_bar_compact(
     } else {
         1.0
     };
-    if small_btn_sized(
+    let shared = g.outbox.is_some();
+    if !shared && small_btn_sized(
         Rect::new(x, by, 34.0, bh),
         &format!("{:.0}x", g.speed),
         false,
@@ -775,7 +867,7 @@ fn draw_top_bar_compact(
 
     let bw = 34.0;
     let pause_rect = Rect::new(w - 8.0 - bw, by, bw, bh);
-    if small_btn_sized(
+    if !shared && small_btn_sized(
         pause_rect,
         if g.paused { ">" } else { "||" },
         g.paused,
@@ -897,10 +989,18 @@ fn draw_bottom_panel(
 
     // Commands. On phones the buttons form a tight 5-column grid that holds
     // the largest command panel (villager builds) in two rows.
+    let many = g.primary_selected().is_some_and(|e| {
+        e.owner == Some(g.player) && matches!(e.kind, Kind::Villager | Kind::Market)
+    });
     let (bw, bh, gap, x0_btn, max_x, by0) = if phone {
         let gap = 4.0;
-        let bw = (w - 16.0 - gap * 4.0) / 5.0;
+        // Three rows have to hold the largest panel.
+        let cols = if many { 6.0 } else { 5.0 };
+        let bw = (w - 16.0 - gap * (cols - 1.0)) / cols;
         (bw, 38.0, gap, 8.0, w - 8.0 + 0.01, y0 + 46.0)
+    } else if many {
+        // Two lower rows, clear of the minimap.
+        (84.0 * s, 40.0 * s, 4.0 * s, 12.0, w - 176.0, y0 + 78.0 * s)
     } else {
         (84.0 * s, 52.0 * s, 6.0 * s, 12.0, w, y0 + 78.0 * s)
     };
@@ -926,8 +1026,11 @@ fn draw_bottom_panel(
                         (Kind::Wall, "G"),
                         (Kind::Gate, "B"),
                         (Kind::Temple, "V"),
+                        (Kind::Blacksmith, "C"),
+                        (Kind::Market, "Z"),
+                        (Kind::Wonder, "N"),
                     ] {
-                        build_btn(actions, p, kind, hot, next(), mouse, clicked);
+                        build_btn(actions, g, p, kind, hot, next(), mouse, clicked);
                     }
                     if draw_btn(next(), "Stop", "X", &[0; 4], true, mouse, clicked) {
                         actions.push(UiAction::Stop);
@@ -1005,10 +1108,54 @@ fn draw_bottom_panel(
                         train_btn(actions, g, p, kind, hot, next(), mouse, clicked);
                     }
                 }
+                Kind::Blacksmith => {
+                    for (tech, hot) in [(Tech::Weapons, "Q"), (Tech::Arrows, "W"), (Tech::Armour, "E")] {
+                        research_btn(actions, p, tech, hot, next(), mouse, clicked);
+                    }
+                }
+                Kind::Market => {
+                    research_btn(actions, p, Tech::Carts, "Q", next(), mouse, clicked);
+                    for res in [Res::Food, Res::Wood, Res::Stone] {
+                        for buy in [true, false] {
+                            let (word, cost, note) = if buy {
+                                let mut c = [0; 4];
+                                c[Res::Gold.idx()] = p.buy_price(res);
+                                ("Buy", c, String::new())
+                            } else {
+                                let mut c = [0; 4];
+                                c[res.idx()] = TRADE_LOT;
+                                ("Sell", c, format!(" +{}G", p.sell_price(res)))
+                            };
+                            let title = format!("{word} {}{note}", res.name());
+                            let r = next();
+                            let ok = p.can_afford(&cost);
+                            if draw_btn(r, &title, "", &cost, ok, mouse, clicked) {
+                                actions.push(UiAction::Trade(res, buy));
+                            } else if !ok && contains(r, mouse) && clicked {
+                                actions.push(UiAction::Notify(why_cannot(p, &cost, false)));
+                            }
+                        }
+                    }
+                }
                 Kind::Temple => {
                     train_btn(actions, g, p, Kind::Preacher, "Q", next(), mouse, clicked);
                 }
                 _ => {}
+            }
+            // The people's own unit, trained beside the ordinary ones.
+            if let Some((unit, hall)) = p.civ.map(|c| c.unique()) {
+                if hall == primary.kind {
+                    if p.age.idx() >= Age::Castle.idx() {
+                        train_btn(actions, g, p, unit, "E", next(), mouse, clicked);
+                    } else {
+                        let r = next();
+                        draw_btn(r, unit.name(), "E", &p.cost(unit), false, mouse, clicked);
+                        if contains(r, mouse) && clicked {
+                            let why = format!("{} needs the Castle Age", unit.name());
+                            actions.push(UiAction::Notify(why));
+                        }
+                    }
+                }
             }
             if primary.kind.is_unit() && primary.kind != Kind::Villager {
                 if draw_btn(next(), "Stop", "X", &[0; 4], true, mouse, clicked) {
@@ -1107,7 +1254,8 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
 
     let owner_txt = match first.owner {
         Some(o) if o == g.player => "Your empire".to_string(),
-        Some(_) => "Enemy".to_string(),
+        Some(o) => format!("{} (enemy)", player_name(o)),
+        None if first.kind == Kind::Relic => "Holy relic".to_string(),
         None => "Resource".to_string(),
     };
     hud_text(
@@ -1126,6 +1274,14 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
             .unwrap_or("Resource");
         hud_text(
             &format!("{} remaining: {}", res, first.amount),
+            pos.x,
+            pos.y + 40.0 * s,
+            15.0,
+            Color::new(0.8, 0.78, 0.66, 1.0),
+        );
+    } else if first.kind == Kind::Relic {
+        hud_text(
+            "Send a Preacher to carry it to your Temple. Hold every relic to win.",
             pos.x,
             pos.y + 40.0 * s,
             15.0,
@@ -1202,7 +1358,7 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                     first.convert_cooldown.ceil()
                 )
             } else {
-                "Right-click a wounded ally to heal, an enemy unit to convert".to_string()
+                "Right-click a wounded ally to heal, an enemy to convert, a relic to fetch".to_string()
             };
             hud_text(
                 &hint,
@@ -1211,6 +1367,18 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                 12.0,
                 Color::new(0.72, 0.68, 0.55, 1.0),
             );
+        }
+        if first.kind == Kind::Temple && first.owner == Some(g.player) {
+            let (held, total) = g.relics_held(g.player);
+            if total > 0 {
+                hud_text(
+                    &format!("Relics {held}/{total}: each earns gold, all of them win the game"),
+                    pos.x,
+                    pos.y + 58.0 * s,
+                    12.0,
+                    Color::new(0.72, 0.68, 0.55, 1.0),
+                );
+            }
         }
         // Production queue.
         if !first.queue.is_empty() {
@@ -1281,6 +1449,9 @@ fn draw_selection_info_compact(g: &Game, pos: Vec2, w: f32) {
     let name_size = fit_text_size(&name, max_name_w, 13.0, 8.0);
     draw_text(&name, pos.x, pos.y + 14.0, name_size, parchment());
 
+    if first.kind == Kind::Relic {
+        return;
+    }
     if first.kind.is_resource() {
         let left = format!("{} left", first.amount);
         let lw = measure_text(&left, None, 11, 1.0).width;
@@ -1395,7 +1566,7 @@ fn draw_minimap(g: &Game, cam: &IsoCamera, r: Rect, mouse: Vec2, clicked: bool) 
         }
     }
     for e in &g.entities {
-        if e.dead {
+        if e.dead || (e.kind == Kind::Relic && e.aboard.is_some()) {
             continue;
         }
         let seen = e.owner == Some(g.player) || g.visible_at_pos(e.pos);
@@ -1406,6 +1577,8 @@ fn draw_minimap(g: &Game, cam: &IsoCamera, r: Rect, mouse: Vec2, clicked: bool) 
         let py = r.y + e.pos.y / MAP_H as f32 * r.h;
         let (col, sz) = if let Some(o) = e.owner {
             (player_color(o), 2.2)
+        } else if e.kind == Kind::Relic {
+            (WHITE, 4.0)
         } else if e.kind.is_resource() {
             (e.kind.resource().map(|x| x.color()).unwrap_or(gray()), 1.0)
         } else {
@@ -1481,6 +1654,7 @@ pub fn draw_menu() -> MenuChoice {
         for (label, c) in [
             ("CAMPAIGN", MenuChoice::Campaign),
             ("SKIRMISH", MenuChoice::Skirmish),
+            ("MULTIPLAYER", MenuChoice::Multiplayer),
             ("LOAD GAME", MenuChoice::LoadGame),
             ("SETTINGS", MenuChoice::Settings),
         ] {
@@ -1522,29 +1696,28 @@ pub fn draw_menu() -> MenuChoice {
         parchment(),
     );
 
-    let campaign = Rect::new(w / 2.0 - 130.0, h * 0.42, 260.0, 56.0);
-    let skirmish = Rect::new(w / 2.0 - 130.0, h * 0.42 + 74.0, 260.0, 56.0);
-    let load = Rect::new(w / 2.0 - 130.0, h * 0.42 + 148.0, 260.0, 56.0);
-    let settings = Rect::new(w / 2.0 - 130.0, h * 0.42 + 222.0, 260.0, 56.0);
-    if big_button(campaign, "CAMPAIGN", mouse, clicked) {
-        choice = MenuChoice::Campaign;
-    }
-    if big_button(skirmish, "SKIRMISH", mouse, clicked) {
-        choice = MenuChoice::Skirmish;
-    }
-    if big_button(load, "LOAD GAME", mouse, clicked) {
-        choice = MenuChoice::LoadGame;
-    }
-    if big_button(settings, "SETTINGS", mouse, clicked) {
-        choice = MenuChoice::Settings;
+    for (i, (label, c)) in [
+        ("CAMPAIGN", MenuChoice::Campaign),
+        ("SKIRMISH", MenuChoice::Skirmish),
+        ("MULTIPLAYER", MenuChoice::Multiplayer),
+        ("LOAD GAME", MenuChoice::LoadGame),
+        ("SETTINGS", MenuChoice::Settings),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = Rect::new(w / 2.0 - 130.0, h * 0.40 + i as f32 * 60.0, 260.0, 50.0);
+        if big_button(r, label, mouse, clicked) {
+            choice = c;
+        }
     }
     center_text(
         &format!(
-            "{} campaign levels  /  skirmish on a random map  /  saved games",
+            "{} campaign levels  /  skirmish against the computer  /  play with friends online",
             LEVELS.len()
         ),
         w / 2.0,
-        h * 0.42 + 306.0,
+        h * 0.40 + 320.0,
         16.0,
         Color::new(0.7, 0.67, 0.56, 1.0),
     );
@@ -1558,7 +1731,7 @@ pub fn draw_menu() -> MenuChoice {
         center_text(
             l,
             w / 2.0,
-            h * 0.82 + i as f32 * 24.0,
+            h * 0.86 + i as f32 * 24.0,
             15.0,
             Color::new(0.62, 0.60, 0.50, 1.0),
         );
@@ -1875,7 +2048,152 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
     LevelChoice::None
 }
 
-pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
+/// A centred row of equal buttons with one lit. Returns the one clicked.
+fn pick_row(labels: &[&str], lit: usize, y: f32, max_w: f32, mouse: Vec2, clicked: bool) -> Option<usize> {
+    let gap = 8.0;
+    let n = labels.len() as f32;
+    let bw = ((max_w - gap * (n - 1.0)) / n).min(130.0);
+    let x0 = (ui_size().x - (bw * n + gap * (n - 1.0))) / 2.0;
+    let mut hit = None;
+    for (i, label) in labels.iter().enumerate() {
+        let r = Rect::new(x0 + i as f32 * (bw + gap), y, bw, 30.0);
+        let size = fit_text_size(label, bw - 8.0, 15.0, 8.0);
+        if small_btn_sized(r, label, i == lit, mouse, clicked, size) {
+            hit = Some(i);
+        }
+        if i == lit {
+            draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, gold());
+        }
+    }
+    hit
+}
+
+/// People picker with the chosen people's bonuses below it (54 px tall).
+fn pick_civ(civ: Civ, y: f32, mouse: Vec2, clicked: bool) -> Option<Civ> {
+    let w = ui_size().x;
+    let lit = Civ::ALL.iter().position(|c| *c == civ).unwrap_or(0);
+    let hit = pick_row(&Civ::ALL.map(Civ::name), lit, y, (w - 20.0).min(560.0), mouse, clicked);
+    let size = fit_text_size(civ.desc(), w - 20.0, 15.0, 7.0);
+    center_text(civ.desc(), w / 2.0, y + 46.0, size, parchment());
+    hit.map(|i| Civ::ALL[i])
+}
+
+/// Multiplayer: set up or join a game, then wait in its lobby.
+pub fn draw_multiplayer(
+    lobby: Option<&net::Lobby>,
+    message: &str,
+    civ: Civ,
+    map: MapKind,
+    code: &str,
+) -> NetChoice {
+    let _ui = UiCamera::new();
+    let (w, h) = (ui_size().x, ui_size().y);
+    let phone = compact();
+    menu_background(w, h);
+    let mouse = ui_mouse();
+    let clicked = ui_clicked();
+    let mut choice = NetChoice::None;
+    let row_w = (w - 20.0).min(560.0);
+    let mut y = if phone { 34.0 } else { h * 0.10 };
+    center_text("MULTIPLAYER", w / 2.0, y, fit_text_size("MULTIPLAYER", w - 20.0, 46.0, 20.0), gold());
+    y += 26.0;
+    if !message.is_empty() {
+        let size = fit_text_size(message, w - 20.0, 17.0, 8.0);
+        center_text(message, w / 2.0, y, size, Color::new(0.95, 0.72, 0.45, 1.0));
+    }
+    y += if phone { 20.0 } else { 36.0 };
+
+    if !net::AVAILABLE {
+        center_wrapped(
+            "Multiplayer runs in the browser version of the game. Open the game's web page to play with friends.",
+            w / 2.0, y + 20.0, row_w, 18.0, 24.0, parchment(),
+        );
+    } else {
+        center_text("Your people", w / 2.0, y, 15.0, gray());
+        if let Some(c) = pick_civ(civ, y + 8.0, mouse, clicked) {
+            choice = NetChoice::Civ(c);
+        }
+        y += 82.0;
+        if let Some(l) = lobby {
+            let head = format!("Game code  {}", l.code);
+            center_text(&head, w / 2.0, y + 14.0, fit_text_size(&head, w - 20.0, 40.0, 18.0), parchment());
+            y += 34.0;
+            if small_text_button(Rect::new(w / 2.0 - 100.0, y, 200.0, 34.0), "COPY INVITE LINK", mouse, clicked) {
+                choice = NetChoice::CopyInvite;
+            }
+            y += 62.0;
+            center_text(l.map.name(), w / 2.0, y, 17.0, gray());
+            y += 14.0;
+            for i in 0..4 {
+                let r = Rect::new((w - row_w.min(420.0)) / 2.0, y, row_w.min(420.0), 32.0);
+                draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.15, 0.13, 0.09, 0.97));
+                draw_rectangle(r.x, r.y, 8.0, r.h, player_color(i as u32));
+                let (text, col) = match l.civs.get(i) {
+                    Some(c) => {
+                        let tag = if i == l.you { "  (you)" } else if i == 0 { "  (host)" } else { "" };
+                        (format!("{}  /  {}{tag}", player_name(i as u32), c.name()), parchment())
+                    }
+                    None => ("Open seat".to_string(), gray()),
+                };
+                draw_text(&text, r.x + 20.0, r.y + 21.0, 17.0, col);
+                y += 37.0;
+            }
+            y += 10.0;
+            if l.you == 0 && l.civs.len() > 1 {
+                if big_button(Rect::new(w / 2.0 - 130.0, y, 260.0, 46.0), "START GAME", mouse, clicked) {
+                    choice = NetChoice::Begin;
+                }
+            } else {
+                let wait = if l.you == 0 { "Waiting for someone to join..." } else { "Waiting for the host to start..." };
+                center_text(wait, w / 2.0, y + 22.0, 18.0, parchment());
+            }
+        } else {
+            center_text("Start a new game on", w / 2.0, y, 15.0, gray());
+            let maps = MapKind::ALL.map(MapKind::name);
+            let lit = MapKind::ALL.iter().position(|m| *m == map).unwrap_or(0);
+            if let Some(i) = pick_row(&maps, lit, y + 8.0, row_w, mouse, clicked) {
+                choice = NetChoice::Map(MapKind::ALL[i]);
+            }
+            y += 48.0;
+            if big_button(Rect::new(w / 2.0 - 130.0, y, 260.0, 44.0), "CREATE GAME", mouse, clicked) {
+                choice = NetChoice::Create;
+            }
+            y += 74.0;
+            center_text("or type a friend's game code to join", w / 2.0, y, 15.0, gray());
+            y += 30.0;
+            let shown: String = (0..6).map(|i| code.chars().nth(i).unwrap_or('-')).flat_map(|c| [c, ' ']).collect();
+            center_text(shown.trim_end(), w / 2.0, y, 34.0, parchment());
+            y += 14.0;
+            // Keypad, for screens without a keyboard.
+            let (bw, bh) = (44.0, 34.0);
+            for (i, key) in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "<"].iter().enumerate() {
+                let (row, col, cols) = if i < 6 { (0, i, 6.0) } else { (1, i - 6, 5.0) };
+                let x = w / 2.0 - (bw + 6.0) * cols / 2.0 + col as f32 * (bw + 6.0) + 3.0;
+                let r = Rect::new(x, y + row as f32 * (bh + 6.0), bw, bh);
+                if small_text_button(r, key, mouse, clicked) {
+                    choice = key.chars().next().filter(char::is_ascii_digit).map_or(NetChoice::Erase, NetChoice::Digit);
+                }
+            }
+            while let Some(c) = get_char_pressed() {
+                if c.is_ascii_digit() {
+                    choice = NetChoice::Digit(c);
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                choice = NetChoice::Erase;
+            }
+        }
+    }
+    let label = if lobby.is_some() { "LEAVE" } else { "< BACK" };
+    if small_text_button(Rect::new(w / 2.0 - 65.0, h - 46.0, 130.0, 34.0), label, mouse, clicked)
+        || is_key_pressed(KeyCode::Escape)
+    {
+        choice = NetChoice::Back;
+    }
+    choice
+}
+
+pub fn draw_map_select(selected_diff: Difficulty, opponents: u32, civ: Civ) -> MapChoice {
     let _ui = UiCamera::new();
     let w = ui_size().x;
     let h = ui_size().y;
@@ -1890,7 +2208,7 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
         gold(),
     );
     center_text(
-        "Choose a map",
+        "Choose your people, then a map",
         w / 2.0,
         head + 22.0,
         if phone { 14.0 } else { 17.0 },
@@ -1909,8 +2227,12 @@ pub fn draw_map_select(selected_diff: Difficulty, opponents: u32) -> MapChoice {
 
     let panel_w = (w - if phone { 20.0 } else { 120.0 }).min(880.0);
     let x0 = (w - panel_w) / 2.0;
-    let top = if phone { 96.0 } else { h * 0.20 };
-    let controls_h = if phone { 140.0 } else { 128.0 };
+    let civ_y = if phone { 84.0 } else { head + 56.0 };
+    if let Some(c) = pick_civ(civ, civ_y, mouse, clicked) {
+        return MapChoice::Civ(c);
+    }
+    let top = civ_y + 64.0;
+    let controls_h = if phone { 150.0 } else { 168.0 };
     let entries: Vec<(&str, &str, MapChoice)> = std::iter::once((
         "Random Map",
         "Surprise me: a random map is picked for this skirmish.",
@@ -2215,7 +2537,7 @@ pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
         .level_id
         .and_then(|i| LEVELS.get(i))
         .map(|l| l.name)
-        .unwrap_or("Skirmish");
+        .unwrap_or(if g.outbox.is_some() { "Multiplayer" } else { "Skirmish" });
     center_text(
         level_name,
         w / 2.0,
@@ -2240,7 +2562,10 @@ pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
     let mouse = ui_mouse();
     let clicked = ui_clicked();
 
-    let mut labels: Vec<(&str, OutcomeChoice)> = vec![("REPLAY", OutcomeChoice::Replay)];
+    let mut labels: Vec<(&str, OutcomeChoice)> = Vec::new();
+    if g.outbox.is_none() {
+        labels.push(("REPLAY", OutcomeChoice::Replay));
+    }
     if g.outcome == Some(Outcome::Victory) && can_next {
         labels.push(("NEXT LEVEL", OutcomeChoice::Next));
     }
@@ -2282,7 +2607,7 @@ pub fn draw_outcome(g: &Game, can_next: bool) -> OutcomeChoice {
         }
     }
 
-    if is_key_pressed(KeyCode::R) {
+    if is_key_pressed(KeyCode::R) && g.outbox.is_none() {
         picked = OutcomeChoice::Replay;
     }
     if can_next && is_key_pressed(KeyCode::N) {
@@ -2329,7 +2654,7 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
         .level_id
         .and_then(|i| LEVELS.get(i))
         .map(|l| l.name)
-        .unwrap_or("Skirmish");
+        .unwrap_or(if g.outbox.is_some() { "Multiplayer" } else { "Skirmish" });
 
     match view {
         EscapeView::Main => {
@@ -2377,7 +2702,13 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
                 ("STATS", EscapeChoice::OpenStats),
                 ("MAIN MENU", EscapeChoice::MainMenu),
             ];
+            let shared = g.outbox.is_some();
             for (label, c) in buttons {
+                // A match with other people cannot be saved or reloaded.
+                if shared && matches!(c, EscapeChoice::Save | EscapeChoice::OpenSaves) {
+                    continue;
+                }
+                let label = if shared && c == EscapeChoice::MainMenu { "RESIGN AND LEAVE" } else { label };
                 if big_button(Rect::new(x + pad, by, bw, bh), label, mouse, clicked) {
                     choice = c;
                 }
@@ -2679,6 +3010,8 @@ pub fn draw_help() {
         "the target (costs half of its original price per full repair).",
         "Preachers heal wounded allies and convert enemy units: right-click",
         "an enemy unit to channel; moving or taking damage interrupts it.",
+        "Outside the campaign, a Wonder that stands for 3:20 wins the game. So",
+        "does keeping every relic in your Temples: Preachers carry them home.",
         "",
         "Complete the mission objective to win.",
         "If your Town Center is destroyed, you are defeated.",

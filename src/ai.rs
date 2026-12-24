@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entity::{Kind, Res, TaskKind};
 use crate::game::{Command, Game};
+use crate::player::Tech;
 use crate::util::{MAP_H, MAP_W, Rng};
 
 /// How hard the computer opponent plays.
@@ -277,6 +278,29 @@ impl AiState {
             self.build(g, Kind::WatchTower);
         }
 
+        // --- A Blacksmith from the Feudal Age, kept busy, and a Wonder at the end.
+        let wood = g.players[owner as usize].resources[Res::Wood.idx()];
+        let smiths = g.buildings_of(owner, Kind::Blacksmith).len();
+        if age >= 1 && smiths == 0 && wood >= 150 && !g.has_foundation(owner, Kind::Blacksmith) {
+            self.build(g, Kind::Blacksmith);
+        }
+        if smiths > 0 && g.players[owner as usize].research.is_none() {
+            for tech in [Tech::Weapons, Tech::Arrows, Tech::Armour] {
+                let p = &g.players[owner as usize];
+                let level = p.level(tech);
+                if level < Tech::MAX_LEVEL && age > level as usize && p.can_afford(&tech.cost(level)) {
+                    g.research(tech, owner);
+                    break;
+                }
+            }
+        }
+        if g.build_locked(Kind::Wonder, owner).is_none()
+            && g.count_kind(owner, Kind::Wonder) == 0
+            && g.players[owner as usize].can_afford(&g.players[owner as usize].cost(Kind::Wonder))
+        {
+            self.build(g, Kind::Wonder);
+        }
+
         // --- Villagers.
         if villagers.len() < self.villager_cap as usize {
             if let Some(tc) = tcs.first().copied() {
@@ -284,7 +308,16 @@ impl AiState {
             }
         }
 
-        // --- Army. Each production building trains its own branch.
+        // --- Army. Each production building trains its own branch, with the
+        // people's unique unit mixed in from the Castle Age.
+        if let Some((unit, hall)) = g.players[owner as usize].civ.map(|c| c.unique()) {
+            for b in g.buildings_of(owner, hall) {
+                let free = g.entity(b).is_some_and(|e| e.queue.is_empty());
+                if age >= 2 && free && self.rng.chance(0.5) {
+                    g.train(b, unit);
+                }
+            }
+        }
         for b in g.buildings_of(owner, Kind::Barracks) {
             if g.entity(b).map(|e| e.queue.is_empty()).unwrap_or(false) {
                 let kind = if self.rng.chance(0.55) {
@@ -357,7 +390,13 @@ impl AiState {
             .collect();
         let threshold = self.army_threshold + self.wave * 3;
         if army.len() as u32 >= threshold && self.attack_timer <= 0.0 {
-            if let Some(target) = g.player_tc_pos() {
+            // A rival's Wonder must fall before anything else.
+            let wonder = g
+                .entities
+                .iter()
+                .find(|e| e.kind == Kind::Wonder && e.owner.is_some_and(|o| o != owner))
+                .map(|e| e.pos);
+            if let Some(target) = wonder.or_else(|| g.player_tc_pos()) {
                 g.issue_command(&army, Command::AttackMove(target), owner);
                 self.wave += 1;
                 self.attack_timer = self.attack_interval;

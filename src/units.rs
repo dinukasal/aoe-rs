@@ -24,7 +24,7 @@ pub fn unit_model(g: &Game, e: &Entity, origin: Vec2, zoom: f32) -> Model {
     m.tint = Color::new(1.0, 0.30, 0.20, hurt * 0.45);
     let team = player_color(e.owner.unwrap_or(0));
     match e.kind {
-        Kind::Knight | Kind::HorseArcher => cavalry(&mut m, e, team),
+        Kind::Knight | Kind::HorseArcher | Kind::Mangudai => cavalry(&mut m, e, team),
         Kind::Chariot => carriage(&mut m, g, e, team),
         Kind::BatteringRam => ram(&mut m, g, e, team),
         Kind::Catapult => catapult(&mut m, g, e, team),
@@ -37,7 +37,7 @@ pub fn unit_model(g: &Game, e: &Entity, origin: Vec2, zoom: f32) -> Model {
 /// Height of the health bar above the unit's feet.
 pub fn unit_height(kind: Kind) -> f32 {
     match kind {
-        Kind::Knight | Kind::HorseArcher => 42.0,
+        Kind::Knight | Kind::HorseArcher | Kind::Mangudai => 42.0,
         Kind::Chariot => 44.0,
         Kind::BatteringRam => 38.0,
         Kind::Catapult => 40.0,
@@ -52,7 +52,7 @@ pub fn unit_height(kind: Kind) -> f32 {
 /// Radii of the patch of ground a unit covers on screen.
 pub fn unit_base(kind: Kind) -> (f32, f32) {
     match kind {
-        Kind::Knight | Kind::HorseArcher => (17.0, 8.0),
+        Kind::Knight | Kind::HorseArcher | Kind::Mangudai => (17.0, 8.0),
         Kind::Chariot => (26.0, 12.0),
         Kind::BatteringRam | Kind::Catapult => (22.0, 11.0),
         Kind::FishingBoat => (18.0, 8.5),
@@ -194,6 +194,13 @@ fn sword(m: &mut Model, hand: Vec3, ang: f32) {
     m.tube(g, aim(hand, ang, 12.5), 1.0, 0.35, STEEL);
 }
 
+fn axe(m: &mut Model, hand: Vec3, ang: f32) {
+    let top = aim(hand, ang, 9.0);
+    m.tube(aim(hand, ang, -3.0), top, 0.7, 0.7, WOOD_DARK);
+    let edge = vec3(-ang.sin(), 0.0, ang.cos());
+    m.tube(top - edge * 2.0, top - edge * 4.6, 1.2, 2.6, STEEL);
+}
+
 fn spear(m: &mut Model, hand: Vec3, ang: f32, back: f32, front: f32) {
     m.tube(aim(hand, ang, -back), aim(hand, ang, front), 0.6, 0.5, WOOD_LIT);
     m.tube(aim(hand, ang, front), aim(hand, ang, front + 4.5), 1.4, 0.1, STEEL);
@@ -248,6 +255,30 @@ fn foot(m: &mut Model, g: &Game, e: &Entity, team: Color) {
     let swing_l = vec3(1.5 + stride * 0.7, -5.6, 10.6);
     match e.kind {
         Kind::Villager => villager(m, g, e, o, &l, stride, swing_r, swing_l),
+        Kind::Berserker | Kind::AxeThrower => {
+            let a = strike(e, -0.75, 1.25, -0.25);
+            let d = strike(e, 0.95, 2.35, -0.15);
+            let hand = vec3(a.cos() * 7.0, 5.0, 16.0 + a.sin() * 7.0);
+            let raider = e.kind == Kind::Berserker;
+            // Berserkers swing an axe in each hand, throwers carry a shield.
+            let left = if raider { vec3(hand.x * 0.8, -5.6, hand.z - 2.0) } else { vec3(3.5, -5.6, 12.0) };
+            person(m, o, &l, stride, false, hand, left);
+            let fur = rgb(0.42, 0.31, 0.21);
+            m.bias += 4.0;
+            m.tube(o + vec3(0.0, 0.0, 14.6), o + vec3(0.0, 0.0, 18.8), 5.4, 3.2, if raider { fur } else { LEATHER });
+            m.bias -= 4.0;
+            helmet(m, o, (!raider).then_some(team));
+            axe(m, o + hand, d);
+            if raider {
+                axe(m, o + left, d);
+                // Horns.
+                for y in [-1.0f32, 1.0] {
+                    m.tube(o + vec3(0.0, y * 3.2, 24.5), o + vec3(0.6, y * 6.0, 28.5), 0.9, 0.2, LINEN);
+                }
+            } else {
+                shield(m, o + vec3(4.4, -6.4, 12.4), 4.6, team);
+            }
+        }
         Kind::Militia => {
             let a = strike(e, -0.75, 1.25, -0.25);
             let d = strike(e, 0.95, 2.35, -0.15);
@@ -268,13 +299,13 @@ fn foot(m: &mut Model, g: &Game, e: &Entity, team: Color) {
             shield(m, o + vec3(4.2, -6.4, 12.4), 4.4, team);
             spear(m, o + hand, ang, 11.0, 17.0);
         }
-        Kind::Archer => {
+        Kind::Archer | Kind::Longbowman => {
             let pull = draw_pull(e);
             let ready = fighting(e);
             let left = if ready { vec3(8.0, -2.0, 16.5) } else { vec3(4.5, -6.0, 11.5) };
             let right = if ready { left + vec3(-2.6 - pull * 5.0, 0.6, 0.0) } else { swing_r };
             person(m, o, &l, stride, false, right, left);
-            let hood = rgb(0.24, 0.38, 0.22);
+            let hood = if e.kind == Kind::Archer { rgb(0.24, 0.38, 0.22) } else { shade(team, 1.15) };
             m.bias += 5.0;
             m.ball(o + vec3(-0.8, 0.0, 22.8), vec3(3.6, 3.6, 3.7), hood);
             m.tube(o + vec3(-2.6, 0.0, 24.0), o + vec3(-6.0, 0.0, 22.6), 2.2, 0.3, hood);
@@ -282,6 +313,11 @@ fn foot(m: &mut Model, g: &Game, e: &Entity, team: Color) {
             m.tube(o + vec3(0.0, 0.0, 16.2), o + vec3(0.0, 0.0, 19.2), 5.0, 2.8, hood);
             quiver(m, o, team);
             bow(m, o + left, pull);
+            if e.kind == Kind::Longbowman {
+                // Tall yew stave.
+                let grip = o + left;
+                m.tube(grip - vec3(0.0, 0.0, 11.0), grip + vec3(0.0, 0.0, 12.0), 0.7, 0.7, WOOD_LIT);
+            }
         }
         Kind::Preacher => {
             let casting = matches!(e.task.kind, TaskKind::Heal | TaskKind::Convert) && !go;
@@ -546,6 +582,9 @@ fn cavalry(m: &mut Model, e: &Entity, team: Color) {
         person(m, o, &l, 0.0, true, right, left);
         quiver(m, o, team);
         bow(m, o + left, pull);
+        if e.kind == Kind::Mangudai {
+            mail(m, o, team);
+        }
         // Fur-trimmed cap.
         m.bias += 6.0;
         m.tube(o + vec3(0.0, 0.0, 23.0), o + vec3(0.0, 0.0, 24.8), 3.8, 3.8, rgb(0.50, 0.38, 0.26));

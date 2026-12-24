@@ -204,7 +204,7 @@ fn draw_entities(g: &Game, cam: &IsoCamera) {
     });
     for (_, i) in list {
         let e = &g.entities[i];
-        if e.kind.is_resource() {
+        if e.kind.is_resource() || e.kind == Kind::Relic {
             draw_resource(g, cam, e);
         } else if e.kind.is_building() {
             draw_building(g, cam, e);
@@ -225,6 +225,9 @@ fn building_sprite_height(kind: Kind) -> f32 {
         Kind::SiegeWorkshop => 76.0,
         Kind::TownCenter => 100.0,
         Kind::Temple => 84.0,
+        Kind::Blacksmith => 58.0,
+        Kind::Market => 54.0,
+        Kind::Wonder => 150.0,
         Kind::WatchTower => 124.0,
         Kind::Dock => 46.0,
         Kind::Farm => 28.0,
@@ -476,6 +479,11 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
         let c = if e.task.kind == TaskKind::Heal { rgb(0.70, 1.0, 0.65) } else { rgb(1.0, 0.82, 0.30) };
         draw_ellipse_ring(s, (8.0 + t * 16.0) * z, (4.0 + t * 8.0) * z, 1.8 * z, alpha(c, 1.0 - t));
     }
+    if e.kind == Kind::Preacher && g.carried_relic(e.id).is_some() {
+        let mut m = Model::new(s + vec2(0.0, bob), z * 0.7, e.facing);
+        relic(&mut m, vec3(-13.0, 0.0, 14.0));
+        m.draw(0.7);
+    }
     draw_hp_bar(e, s, z, selected, unit_height(e.kind) * z);
 }
 
@@ -596,6 +604,13 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
         1.0
     };
     match e.kind {
+        Kind::Relic => {
+            let glint = 0.5 + 0.5 * (g.time * 2.5).sin();
+            draw_ellipse_fill(s, 20.0 * z, 10.0 * z, alpha(gold(), 0.10 + 0.12 * glint));
+            let mut m = Model::new(s, z, 0.6);
+            relic(&mut m, Vec3::ZERO);
+            m.draw(0.8);
+        }
         Kind::Tree => {
             let mut m = Model::new(s, z, (e.id % 63) as f32 * 0.1);
             tree(&mut m, e.id, frac, g.time);
@@ -707,6 +722,16 @@ fn draw_resource(g: &Game, cam: &IsoCamera, e: &Entity) {
     }
 }
 /// Broadleaf or conifer, thinning out as it is felled.
+/// A golden reliquary with a jewelled lid.
+fn relic(m: &mut Model, o: Vec3) {
+    let dark = shade(gold(), 0.7);
+    m.block(o + vec3(-8.0, -5.5, 0.0), o + vec3(8.0, 5.5, 2.0), dark);
+    m.block(o + vec3(-7.0, -4.5, 2.0), o + vec3(7.0, 4.5, 9.0), gold());
+    m.block(o + vec3(-8.0, -5.5, 9.0), o + vec3(8.0, 5.5, 11.0), dark);
+    m.tube(o + vec3(-6.5, 0.0, 11.0), o + vec3(6.5, 0.0, 11.0), 4.4, 4.4, gold());
+    m.ball(o + vec3(0.0, 0.0, 17.0), vec3(2.2, 2.2, 2.2), rgb(0.85, 0.15, 0.25));
+}
+
 fn tree(m: &mut Model, id: u32, frac: f32, time: f32) {
     let h = hash2(id as i32, 77);
     let size = (0.88 + (h % 5) as f32 * 0.07) * (0.70 + 0.30 * frac);

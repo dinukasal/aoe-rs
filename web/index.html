@@ -124,6 +124,45 @@
           importObject.env.aoe_now_ms = function () {
             return Date.now();
           };
+          // Multiplayer bridge, matching src/net.rs. The game server normally
+          // serves this page too; set window.AOE_SERVER ("wss://host/ws") when
+          // the page is hosted somewhere else.
+          var ws = null, inbox = [];
+          importObject.env.aoe_ws_open = function () {
+            importObject.env.aoe_ws_close();
+            var url = window.AOE_SERVER ||
+              (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+            inbox = [];
+            var mine = (ws = new WebSocket(url));
+            mine.onmessage = function (e) {
+              if (mine === ws) inbox.push(enc.encode(e.data));
+            };
+          };
+          importObject.env.aoe_ws_close = function () {
+            if (ws) ws.close();
+            ws = null;
+          };
+          importObject.env.aoe_ws_state = function () {
+            if (!ws || ws.readyState > 1) return inbox.length ? 2 : 0;
+            return ws.readyState === 1 ? 2 : 1;
+          };
+          importObject.env.aoe_ws_send = function (p, l) {
+            if (ws && ws.readyState === 1) ws.send(readStr(p, l));
+          };
+          importObject.env.aoe_ws_recv = function (op, om) {
+            if (!inbox.length) return -1;
+            var n = inbox[0].length;
+            if (om >= n) bytes(op, n).set(inbox.shift());
+            return n;
+          };
+          importObject.env.aoe_room = function (op, om) {
+            return writeStr(op, om, new URLSearchParams(location.search).get("room") || "");
+          };
+          importObject.env.aoe_copy_invite = function (p, l) {
+            var link = location.origin + location.pathname + "?room=" + readStr(p, l);
+            if (navigator.clipboard) navigator.clipboard.writeText(link).catch(function () {});
+            else window.prompt("Invitation link", link);
+          };
           importObject.env.aoe_start_muted = function () {
             return /(?:^|[?&])mute(?:=|&|$)/.test(location.search) ? 1 : 0;
           };

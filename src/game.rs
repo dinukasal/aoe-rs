@@ -7,7 +7,7 @@ use crate::ai::{AiState, Difficulty};
 use crate::entity::*;
 use crate::levels::{LEVELS, Objective};
 use crate::map::{GameMap, Terrain};
-use crate::player::Player;
+use crate::player::{Civ, Player, Tech};
 use crate::sfx::SfxEvent;
 use crate::units::{unit_base, unit_height};
 use crate::util::{Camera, MAP_H, MAP_W, Rng, TILE_H, TILE_W, format_time};
@@ -22,12 +22,15 @@ const REPAIR_COST_FRAC: f32 = 0.5;
 pub const CONVERT_TIME: f32 = 5.0;
 pub const CONVERT_RANGE: f32 = 4.0;
 pub const CONVERT_COOLDOWN: f32 = 10.0;
+/// A Wonder must stand, or all relics be held, this long to win.
+pub const HOLD_TIME: f32 = 200.0;
+const RELICS: usize = 3;
 
 // ---------------------------------------------------------------------------
 // Commands & small types
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Command {
     Move(Vec2),
     Gather(u32),
@@ -38,11 +41,29 @@ pub enum Command {
     Heal(u32),
     /// Preacher: turn the enemy unit with this id to our side.
     Convert(u32),
+    /// Preacher: fetch this relic, or carry the held one to this Temple.
+    Relic(u32),
     /// Soldiers: board the friendly transport with this id.
     Board(u32),
     /// Transport: sail toward this point and unload on the nearest shore.
     Unload(Vec2),
     Stop,
+}
+
+/// Everything a player can do to the world. In a multiplayer match orders
+/// travel through the server and reach every copy of the game on the same
+/// tick; otherwise they apply at once.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Order {
+    Units { ids: Vec<u32>, cmd: Command },
+    Train { building: u32, kind: Kind },
+    AdvanceAge(u32),
+    Rally { building: u32, pos: Vec2 },
+    Place { kind: Kind, tiles: Vec<(i32, i32)>, builders: Vec<u32> },
+    Research(Tech),
+    Trade { res: Res, buy: bool },
+    /// Sent by the server when a player leaves.
+    Resign,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -188,6 +209,9 @@ pub struct Game {
     /// Rotates through idle villagers so `.` doesn't always pick the same one.
     #[serde(skip, default)]
     idle_cycle: usize,
+    /// Set in a multiplayer match: orders waiting to be sent to the server.
+    #[serde(skip, default)]
+    pub outbox: Option<Vec<Order>>,
 }
 
 impl Game {
@@ -201,13 +225,67 @@ impl Game {
 
     /// A skirmish setup with `opponents` computer players (clamped to 1-3).
     pub fn new_with_opponents(seed: u64, map_kind: MapKind, opponents: u32) -> Self {
-        let opponents = opponents.clamp(1, 3);
-        let mut players = vec![Player::new(0, false)];
-        let mut ais = Vec::new();
-        for i in 1..=opponents {
-            players.push(Player::new(i, true));
-            ais.push(AiState::for_player(seed.wrapping_add(i as u64 * 7919), i));
+        let players = (0..=opponents.clamp(1, 3)).map(|i| Player::new(i, i > 0)).collect();
+        Self::with_players(seed, map_kind, players, 0)
+    }
+
+    /// A skirmish between peoples, with relics to fight over.
+    pub fn new_skirmish(seed: u64, map_kind: MapKind, opponents: u32, civ: Civ) -> Self {
+        let mut g = Self::new_with_opponents(seed, map_kind, opponents);
+        let mut rng = Rng::new(seed ^ 0xC1F1);
+        let mut civs = vec![civ];
+        civs.extend((0..opponents).map(|_| Civ::ALL[rng.range(0, 4) as usize]));
+        g.start_match(seed, &civs);
+        g
+    }
+
+    /// A match between people. Every client builds the same world; `me` only
+    /// decides whose eyes this copy looks through.
+    pub fn new_multiplayer(seed: u64, map_kind: MapKind, civs: &[Civ], me: u32) -> Self {
+        let players = (0..civs.len() as u32).map(|i| Player::new(i, false)).collect();
+        let mut g = Self::with_players(seed, map_kind, players, me);
+        g.start_match(seed, civs);
+        g.outbox = Some(Vec::new());
+        g
+    }
+
+    fn start_match(&mut self, seed: u64, civs: &[Civ]) {
+        for (p, civ) in self.players.iter_mut().zip(civs) {
+            p.civ = Some(*civ);
+            if *civ == Civ::Mongols {
+                p.add(Res::Food, 100);
+            }
         }
+        // Relics lie in the open, away from every base and each other.
+        let mut rng = Rng::new(seed ^ 0x5E1C);
+        let Some(home) = self.nearest_walkable_tile(self.bases[0]) else { return };
+        let mut spots: Vec<Vec2> = Vec::new();
+        for _ in 0..600 {
+            if spots.len() == RELICS {
+                break;
+            }
+            let t = (rng.range(4, MAP_W - 4), rng.range(4, MAP_H - 4));
+            let p = vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5);
+            if self.near_any_base(p, 18.0)
+                || spots.iter().any(|s| s.distance(p) < 15.0)
+                || !self.map.walkable(&self.blocked, t.0, t.1)
+                || self.map.find_path(&self.blocked, home, t).is_none()
+            {
+                continue;
+            }
+            spots.push(p);
+        }
+        for p in spots {
+            self.spawn_resource(Kind::Relic, p);
+        }
+    }
+
+    fn with_players(seed: u64, map_kind: MapKind, players: Vec<Player>, me: u32) -> Self {
+        let ais = players
+            .iter()
+            .filter(|p| p.is_ai)
+            .map(|p| AiState::for_player(seed.wrapping_add(p.id as u64 * 7919), p.id))
+            .collect();
         let mut g = Self {
             map: GameMap::new(),
             entities: Vec::new(),
@@ -229,7 +307,7 @@ impl Game {
             paused: false,
             speed: 1.0,
             rng: Rng::new(seed),
-            player: 0,
+            player: me,
             bases: Vec::new(),
             level_id: None,
             objective: Objective::Conquest,
@@ -241,11 +319,12 @@ impl Game {
             sound_events: Vec::new(),
             control_groups: empty_control_groups(),
             idle_cycle: 0,
+            outbox: None,
         };
         g.generate(seed);
         g.rebuild_blocked();
         g.update_visibility();
-        g.selected = g.units_of(0, Kind::Villager).into_iter().take(3).collect();
+        g.selected = g.units_of(me, Kind::Villager).into_iter().take(3).collect();
         g
     }
 
@@ -941,11 +1020,13 @@ impl Game {
     // -----------------------------------------------------------------
 
     pub fn spawn_unit(&mut self, kind: Kind, owner: u32, pos: Vec2) -> u32 {
-        let age = self.players[owner as usize].age.idx() as f32;
+        let p = &self.players[owner as usize];
+        let age = p.age.idx() as f32;
+        let civ_hp = p.hp_bonus(kind);
         let id = self.next_id;
         self.next_id += 1;
         let mut e = Entity::new(id, kind, Some(owner), pos);
-        let mul = 1.0 + 0.10 * age;
+        let mul = (1.0 + 0.10 * age) * civ_hp;
         e.max_hp *= mul;
         e.hp = e.max_hp;
         e.atk += age;
@@ -1124,6 +1205,9 @@ impl Game {
         self.time += dt;
 
         self.update_ages(dt);
+        self.update_research(dt);
+        self.update_relics(dt);
+        self.update_holds(dt);
 
         self.vis_timer -= dt;
         if self.vis_timer <= 0.0 {
@@ -1193,6 +1277,105 @@ impl Game {
         }
     }
 
+    fn update_research(&mut self, dt: f32) {
+        for i in 0..self.players.len() {
+            let Some((tech, left)) = self.players[i].research else { continue };
+            if left > dt {
+                self.players[i].research = Some((tech, left - dt));
+                continue;
+            }
+            self.players[i].research = None;
+            self.players[i].tech[tech as usize] += 1;
+            if i as u32 == self.player {
+                self.notify(format!("{} improved: {}", tech.name(), tech.effect()));
+                self.play_sfx(SfxEvent::BuildDone);
+            }
+        }
+    }
+
+    /// Relics follow whoever holds them and drop where the holder falls.
+    /// Each one kept in a Temple earns its owner gold.
+    fn update_relics(&mut self, dt: f32) {
+        let payday = (self.time / 2.0).floor() > ((self.time - dt) / 2.0).floor();
+        for i in 0..self.entities.len() {
+            if self.entities[i].kind != Kind::Relic {
+                continue;
+            }
+            let Some(holder) = self.entities[i].aboard else { continue };
+            match self.entity(holder).map(|h| (h.pos, h.kind, h.owner)) {
+                Some((pos, kind, owner)) => {
+                    self.entities[i].pos = pos;
+                    if let (Kind::Temple, true, Some(o)) = (kind, payday, owner) {
+                        self.players[o as usize].add(Res::Gold, 1);
+                    }
+                }
+                None => {
+                    self.entities[i].aboard = None;
+                    // A fallen Temple leaves clear ground, a Preacher at sea
+                    // does not: always drop it where it can be reached again.
+                    if let Some(t) = self.nearest_walkable_tile(self.entities[i].pos) {
+                        self.entities[i].pos = vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The relic a Preacher carries, if any.
+    pub fn carried_relic(&self, holder: u32) -> Option<u32> {
+        self.entities
+            .iter()
+            .find(|e| e.kind == Kind::Relic && e.aboard == Some(holder))
+            .map(|e| e.id)
+    }
+
+    /// Relics kept in this player's Temples, and relics in the world.
+    pub fn relics_held(&self, owner: u32) -> (usize, usize) {
+        let mut held = 0;
+        let mut total = 0;
+        for r in self.entities.iter().filter(|e| e.kind == Kind::Relic) {
+            total += 1;
+            let safe = r
+                .aboard
+                .and_then(|id| self.entity(id))
+                .is_some_and(|h| h.kind == Kind::Temple && h.owner == Some(owner));
+            held += safe as usize;
+        }
+        (held, total)
+    }
+
+    /// Runs the Wonder and relic countdowns and announces them to everyone.
+    fn update_holds(&mut self, dt: f32) {
+        if self.level_id.is_some() {
+            return;
+        }
+        for i in 0..self.players.len() {
+            let owner = i as u32;
+            let (held, total) = self.relics_held(owner);
+            let wonder = self
+                .entities
+                .iter()
+                .any(|e| {
+                    !e.dead
+                        && e.kind == Kind::Wonder
+                        && e.owner == Some(owner)
+                        && e.is_complete_building()
+                });
+            let p = &mut self.players[i];
+            let fresh = [
+                (wonder && p.wonder_time == 0.0, "built a Wonder!"),
+                (total > 0 && held == total && p.relic_time == 0.0, "hold every relic!"),
+            ];
+            p.wonder_time = if wonder { p.wonder_time + dt } else { 0.0 };
+            p.relic_time = if total > 0 && held == total { p.relic_time + dt } else { 0.0 };
+            for (_, what) in fresh.into_iter().filter(|(now, _)| *now) {
+                let who = if owner == self.player { "You" } else { player_name(owner) };
+                self.notify(format!("{who} {what}"));
+                self.play_sfx(SfxEvent::Alert);
+            }
+        }
+    }
+
     fn update_entity(&mut self, id: u32, dt: f32) {
         let Some(i) = self.index_of(id) else { return };
         // Units aboard a transport are frozen: the ship carries them.
@@ -1214,6 +1397,11 @@ impl Game {
         }
         if !kind.is_unit() {
             return;
+        }
+        if kind == Kind::Berserker {
+            // Berserkers shrug off their wounds.
+            let e = &mut self.entities[i];
+            e.hp = (e.hp + dt).min(e.max_hp);
         }
         self.turn_unit(i, dt);
         let task = self.entities[i].task;
@@ -1247,6 +1435,7 @@ impl Game {
             TaskKind::Repair => self.update_repair(i, dt),
             TaskKind::Heal => self.update_heal(i, dt),
             TaskKind::Convert => self.update_convert(i, dt),
+            TaskKind::Relic => self.update_relic_task(i, dt),
             TaskKind::Board => self.update_board(i, dt),
             TaskKind::Unload => self.update_unload(i, dt),
         }
@@ -1286,7 +1475,9 @@ impl Game {
 
     fn move_unit(&mut self, i: usize, dt: f32) {
         let start = self.entities[i].pos;
-        let speed = stats(self.entities[i].kind).speed;
+        let kind = self.entities[i].kind;
+        let owner = self.entities[i].owner.unwrap_or(0) as usize;
+        let speed = stats(kind).speed * self.players[owner].speed_bonus(kind);
         let mut budget = speed * dt;
         {
             let e = &mut self.entities[i];
@@ -1509,7 +1700,9 @@ impl Game {
                 let age = self.players[owner as usize].age.idx();
                 // Ships improve with the ages: fire arrows from Castle,
                 // heavier arrows against buildings from Imperial.
-                let mut atk = self.entities[i].atk;
+                let kind = self.entities[i].kind;
+                let mut atk =
+                    self.entities[i].atk + self.players[owner as usize].attack_bonus(kind);
                 // Spearmen brace their long weapons: double damage to cavalry.
                 let target_cavalry = self
                     .entity(tid)
@@ -1726,6 +1919,61 @@ impl Game {
         }
     }
 
+    /// Fetches a relic, then carries it to the nearest Temple (or the one the
+    /// Preacher was sent to).
+    fn update_relic_task(&mut self, i: usize, dt: f32) {
+        let id = self.entities[i].id;
+        let owner = self.entities[i].owner;
+        let pos = self.entities[i].pos;
+        let held = self.carried_relic(id);
+        let target = self.entities[i].task.target.and_then(|t| self.entity(t)).filter(|t| match held {
+            Some(_) => t.kind == Kind::Temple && t.owner == owner && t.is_complete_building(),
+            None => t.kind == Kind::Relic && t.aboard.is_none(),
+        });
+        let Some((tid, dist)) = target.map(|t| (t.id, t.dist_to(pos))) else {
+            self.set_idle(i);
+            return;
+        };
+        if dist > 1.6 {
+            if self.path_done(i) && !self.path_unit_to_entity(i, tid) {
+                self.set_idle(i);
+                return;
+            }
+            self.move_unit(i, dt);
+            return;
+        }
+        let mine = owner == Some(self.player);
+        if let Some(relic) = held {
+            self.entity_mut(relic).unwrap().aboard = Some(tid);
+            if mine {
+                self.notify("Relic placed in the Temple");
+            }
+            self.set_idle(i);
+        } else {
+            self.entity_mut(tid).unwrap().aboard = Some(id);
+            let temple = self
+                .buildings_of(owner.unwrap_or(0), Kind::Temple)
+                .into_iter()
+                .filter_map(|t| self.entity(t))
+                .min_by(|a, b| a.dist_to(pos).total_cmp(&b.dist_to(pos)))
+                .map(|t| t.id);
+            if mine {
+                self.notify(if temple.is_some() {
+                    "Relic found: taking it to the Temple"
+                } else {
+                    "Relic found: build a Temple to keep it"
+                });
+            }
+            self.set_idle(i);
+            if let Some(t) = temple {
+                self.entities[i].task = Task::relic(t);
+            }
+        }
+        if mine {
+            self.play_sfx(SfxEvent::Heal);
+        }
+    }
+
     /// Walks a soldier to a friendly transport and puts it aboard.
     fn update_board(&mut self, i: usize, dt: f32) {
         let Some(sid) = self.entities[i].task.target else {
@@ -1883,8 +2131,9 @@ impl Game {
 
     fn damage(&mut self, target: u32, atk: f32, _attacker_owner: u32) {
         let Some(t) = self.entity(target) else { return };
-        let armor = stats(t.kind).armor;
         let target_owner = t.owner;
+        let armor = stats(t.kind).armor
+            + target_owner.map_or(0.0, |o| self.players[o as usize].armour_bonus(t.kind));
         let target_kind = t.kind;
         let was_complete_building = t.is_complete_building();
         let was_recently_hit = t.attacked_timer > 0.0;
@@ -2015,7 +2264,7 @@ impl Game {
             let pos = self.entities[i].pos;
             let owner = self.entities[i].owner.unwrap_or(0);
             if let Some(t) = self.find_enemy_near(pos, s.range + 1.0, owner) {
-                let atk = self.entities[i].atk;
+                let atk = self.entities[i].atk + self.players[owner as usize].attack_bonus(kind);
                 self.entities[i].cooldown = s.interval;
                 if s.projectile {
                     self.spawn_projectile(pos, t, atk, owner, false, false);
@@ -2034,7 +2283,9 @@ impl Game {
     // -----------------------------------------------------------------
 
     fn update_gather(&mut self, i: usize, dt: f32) {
-        if self.entities[i].carry >= CARRY_CAP {
+        let carts = self.players[self.entities[i].owner.unwrap_or(0) as usize].level(Tech::Carts);
+        let cap = CARRY_CAP + 4 * carts as u32;
+        if self.entities[i].carry >= cap {
             self.entities[i].task = Task::returning();
             return;
         }
@@ -2079,7 +2330,7 @@ impl Game {
             while self.entities[i].gather_timer >= GATHER_TIME {
                 self.entities[i].gather_timer -= GATHER_TIME;
                 let Some(ni) = self.index_of(tid) else { break };
-                let space = CARRY_CAP - self.entities[i].carry;
+                let space = cap - self.entities[i].carry;
                 if space == 0 {
                     break;
                 }
@@ -2098,7 +2349,7 @@ impl Game {
                     self.entities[ni].dead = true;
                 }
             }
-            if self.entities[i].carry >= CARRY_CAP {
+            if self.entities[i].carry >= cap {
                 self.entities[i].task = Task::returning();
             }
         } else {
@@ -2445,10 +2696,10 @@ impl Game {
             if let Some(t) = self.entity_mut(tid) {
                 t.hp = (t.hp + hp).min(t.max_hp);
             }
-            if owner == self.player {
-                self.entities[i].gather_timer += dt;
-                if self.entities[i].gather_timer >= 0.5 {
-                    self.entities[i].gather_timer -= 0.5;
+            self.entities[i].gather_timer += dt;
+            if self.entities[i].gather_timer >= 0.5 {
+                self.entities[i].gather_timer -= 0.5;
+                if owner == self.player {
                     self.play_sfx(SfxEvent::Build);
                 }
             }
@@ -2569,7 +2820,14 @@ impl Game {
             ),
             _ => false,
         };
-        if !allowed {
+        let unique = self.players[owner as usize].civ.is_some_and(|c| c.unique() == (kind, bkind));
+        if !allowed && !unique {
+            return false;
+        }
+        if unique && self.players[owner as usize].age.idx() < Age::Castle.idx() {
+            if owner == self.player {
+                self.notify_error(format!("{} needs the Castle Age", kind.name()));
+            }
             return false;
         }
         if qlen >= 5 {
@@ -2580,7 +2838,8 @@ impl Game {
             return false;
         }
         let s = stats(kind);
-        if !self.players[owner as usize].can_afford(&s.cost) {
+        let cost = self.players[owner as usize].cost(kind);
+        if !self.players[owner as usize].can_afford(&cost) {
             if owner == self.player {
                 self.notify("Not enough resources");
                 self.play_sfx(SfxEvent::Error);
@@ -2594,7 +2853,7 @@ impl Game {
             }
             return false;
         }
-        self.players[owner as usize].pay(&s.cost);
+        self.players[owner as usize].pay(&cost);
         if let Some(be) = self.entity_mut(bid) {
             be.queue.push(QueueItem {
                 kind,
@@ -2641,6 +2900,124 @@ impl Game {
     // -----------------------------------------------------------------
     // Player commands & selection
     // -----------------------------------------------------------------
+
+    /// Starts the next level of an improvement for `owner`.
+    pub fn research(&mut self, tech: Tech, owner: u32) -> bool {
+        let p = &self.players[owner as usize];
+        let level = p.level(tech);
+        let cost = tech.cost(level);
+        let why = if self.buildings_of(owner, tech.building()).is_empty() {
+            "The building for that research is gone"
+        } else if p.research.is_some() {
+            "Research is already under way"
+        } else if level >= Tech::MAX_LEVEL {
+            "Already fully improved"
+        } else if p.age.idx() < level as usize + 1 {
+            "That research needs a later age"
+        } else if !p.can_afford(&cost) {
+            "Not enough resources"
+        } else {
+            let p = &mut self.players[owner as usize];
+            p.pay(&cost);
+            p.research = Some((tech, Tech::TIME));
+            return true;
+        };
+        if owner == self.player {
+            self.notify_error(why);
+        }
+        false
+    }
+
+    /// Gives an order for the local player.
+    pub fn order(&mut self, order: Order) {
+        match &mut self.outbox {
+            Some(out) => out.push(order),
+            None => self.apply_order(self.player, order),
+        }
+    }
+
+    /// Carries out an order. It may come from another player's computer, so
+    /// nothing in it is trusted: `owner` is vouched for by the server.
+    pub fn apply_order(&mut self, owner: u32, order: Order) {
+        if owner as usize >= self.players.len() {
+            return;
+        }
+        let owns = |g: &Self, id: u32| g.entity(id).is_some_and(|e| e.owner == Some(owner));
+        match order {
+            Order::Units { mut ids, cmd } => {
+                ids.truncate(MAX_POP as usize);
+                self.issue_command(&ids, cmd, owner);
+            }
+            Order::Train { building, kind } if owns(self, building) => {
+                self.train(building, kind);
+            }
+            Order::AdvanceAge(tc) if owns(self, tc) => {
+                self.advance_age(tc);
+            }
+            Order::Rally { building, pos } if owns(self, building) => {
+                self.set_rally(building, pos);
+            }
+            Order::Place { kind, tiles, builders } if kind.is_building() => {
+                let mut placed = Vec::new();
+                for t in tiles.into_iter().take(400) {
+                    if let Some(id) = self.place_building(kind, owner, t) {
+                        placed.push(id);
+                    } else if !self.players[owner as usize].can_afford(&self.players[owner as usize].cost(kind)) {
+                        break;
+                    }
+                }
+                if let [only] = placed[..] {
+                    self.issue_command(&builders, Command::Build(only), owner);
+                } else if !builders.is_empty() {
+                    // Share a long wall out between the builders.
+                    for (k, id) in placed.into_iter().enumerate() {
+                        self.issue_command(&[builders[k % builders.len()]], Command::Build(id), owner);
+                    }
+                }
+            }
+            Order::Research(tech) => {
+                self.research(tech, owner);
+            }
+            Order::Trade { res, buy } => {
+                let ok = !self.buildings_of(owner, Kind::Market).is_empty()
+                    && self.players[owner as usize].trade(res, buy);
+                if owner == self.player {
+                    if ok {
+                        self.play_sfx(SfxEvent::Deposit);
+                    } else {
+                        self.notify_error("Cannot make that trade");
+                    }
+                }
+            }
+            Order::Resign => {
+                for e in &mut self.entities {
+                    if e.owner == Some(owner) {
+                        e.dead = true;
+                    }
+                }
+                self.notify(format!("{} left the game", player_name(owner)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Fingerprint of the shared world, to notice when two players' copies
+    /// of a multiplayer match have drifted apart.
+    pub fn checksum(&self) -> u32 {
+        let mut h = 0x811C_9DC5u32;
+        let mut eat = |v: u32| h = (h ^ v).wrapping_mul(0x0100_0193);
+        eat(self.rng.0 as u32);
+        for p in &self.players {
+            p.resources.iter().for_each(|r| eat(*r));
+        }
+        for e in &self.entities {
+            eat(e.id);
+            eat(e.pos.x.to_bits());
+            eat(e.pos.y.to_bits());
+            eat(e.hp.to_bits());
+        }
+        h
+    }
 
     pub fn issue_command(&mut self, ids: &[u32], cmd: Command, owner: u32) {
         let mut k = 0usize;
@@ -2777,6 +3154,14 @@ impl Game {
                         applied = true;
                     }
                 }
+                Command::Relic(tid) => {
+                    if self.entities[i].kind == Kind::Preacher {
+                        self.set_idle(i);
+                        self.entities[i].task = Task::relic(tid);
+                        self.path_unit_to_entity(i, tid);
+                        applied = true;
+                    }
+                }
                 Command::Stop => {
                     self.set_idle(i);
                     applied = true;
@@ -2830,15 +3215,14 @@ impl Game {
     }
 
     pub fn set_rally(&mut self, bid: u32, pos: Vec2) {
-        let me = self.player;
-        let mut set = false;
+        let mut owner = None;
         if let Some(b) = self.entity_mut(bid) {
-            if b.owner == Some(me) && b.kind.is_building() {
+            if b.kind.is_building() {
                 b.rally = pos;
-                set = true;
+                owner = b.owner;
             }
         }
-        if set {
+        if owner == Some(self.player) {
             self.play_sfx(SfxEvent::Command);
         }
     }
@@ -3154,6 +3538,20 @@ impl Game {
         true
     }
 
+    /// Why this player may not build `kind` yet, if so.
+    pub fn build_locked(&self, kind: Kind, owner: u32) -> Option<&'static str> {
+        if kind != Kind::Wonder {
+            return None;
+        }
+        if self.level_id.is_some() {
+            Some("Wonders are for skirmish and multiplayer games")
+        } else if self.players[owner as usize].age != Age::Imperial {
+            Some("A Wonder needs the Imperial Age")
+        } else {
+            None
+        }
+    }
+
     pub fn place_building(&mut self, kind: Kind, owner: u32, tile: (i32, i32)) -> Option<u32> {
         if !self.can_place(kind, tile) {
             if owner == self.player {
@@ -3162,15 +3560,22 @@ impl Game {
             }
             return None;
         }
+        if let Some(why) = self.build_locked(kind, owner) {
+            if owner == self.player {
+                self.notify_error(why);
+            }
+            return None;
+        }
         let s = stats(kind);
-        if !self.players[owner as usize].can_afford(&s.cost) {
+        let cost = self.players[owner as usize].cost(kind);
+        if !self.players[owner as usize].can_afford(&cost) {
             if owner == self.player {
                 self.notify("Not enough resources");
                 self.play_sfx(SfxEvent::Error);
             }
             return None;
         }
-        self.players[owner as usize].pay(&s.cost);
+        self.players[owner as usize].pay(&cost);
         let id = self.spawn_building(kind, owner, tile, false);
         self.rebuild_blocked();
 
@@ -3404,6 +3809,17 @@ impl Game {
         if self.outcome.is_some() {
             return;
         }
+        let holder = self
+            .players
+            .iter()
+            .find(|p| p.wonder_time >= HOLD_TIME || p.relic_time >= HOLD_TIME)
+            .map(|p| p.id);
+        if let Some(winner) = holder {
+            let won = winner == self.player;
+            self.outcome = Some(if won { Outcome::Victory } else { Outcome::Defeat });
+            self.play_sfx(if won { SfxEvent::Victory } else { SfxEvent::Defeat });
+            return;
+        }
         let player_tc = self.count_kind(self.player, Kind::TownCenter);
         if player_tc == 0 {
             self.outcome = Some(Outcome::Defeat);
@@ -3622,6 +4038,11 @@ pub fn wall_tiles_between(a: Vec2, b: Vec2) -> Vec<(i32, i32)> {
     tiles
 }
 
+/// What other players call this player: the colour of their banners.
+pub fn player_name(id: u32) -> &'static str {
+    ["Blue", "Red", "Green", "Gold"].get(id as usize).copied().unwrap_or("Somebody")
+}
+
 fn mirror(p: Vec2) -> Vec2 {
     vec2(MAP_W as f32 - p.x, MAP_H as f32 - p.y)
 }
@@ -3672,6 +4093,9 @@ fn building_pick_height(kind: Kind) -> f32 {
         Kind::SiegeWorkshop => 76.0,
         Kind::TownCenter => 100.0,
         Kind::Temple => 84.0,
+        Kind::Blacksmith => 58.0,
+        Kind::Market => 54.0,
+        Kind::Wonder => 150.0,
         Kind::WatchTower => 124.0,
         Kind::Dock => 46.0,
         Kind::Farm => 28.0,
@@ -5398,6 +5822,177 @@ mod tests {
             Some(vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5)),
             "unit on the goal tile got an empty path"
         );
+    }
+
+    #[test]
+    fn multiplayer_copies_stay_identical() {
+        let civs = [Civ::Franks, Civ::Vikings, Civ::Mongols];
+        let mut a = Game::new_multiplayer(77, MapKind::River, &civs, 0);
+        let mut b = Game::new_multiplayer(77, MapKind::River, &civs, 1);
+        assert_eq!(a.checksum(), b.checksum());
+        assert_ne!(a.selected, b.selected, "each player starts with their own villagers");
+        let send = |a: &mut Game, b: &mut Game, who: u32, o: Order| {
+            // Orders cross the wire as JSON.
+            let o: Order = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+            a.apply_order(who, o.clone());
+            b.apply_order(who, o);
+        };
+        for who in 0..3u32 {
+            a.players[who as usize].resources = [2000; 4];
+            b.players[who as usize].resources = [2000; 4];
+            let vills = a.units_of(who, Kind::Villager);
+            let tc = a.buildings_of(who, Kind::TownCenter)[0];
+            let base = a.bases[who as usize];
+            let tile = a.find_spot_near(Kind::Barracks, base).unwrap();
+            let place = Order::Place { kind: Kind::Barracks, tiles: vec![tile], builders: vills };
+            send(&mut a, &mut b, who, place);
+            send(&mut a, &mut b, who, Order::Train { building: tc, kind: Kind::Villager });
+        }
+        for k in 0..30 {
+            step(&mut a, 2.0);
+            step(&mut b, 2.0);
+            // Hurt a building so somebody repairs it, and send armies about.
+            if k == 14 {
+                for g in [&mut a, &mut b] {
+                    let tc = g.buildings_of(0, Kind::TownCenter)[0];
+                    g.entity_mut(tc).unwrap().hp = 900.0;
+                }
+                let tc = a.buildings_of(0, Kind::TownCenter)[0];
+                let ids = a.units_of(0, Kind::Villager);
+                send(&mut a, &mut b, 0, Order::Units { ids, cmd: Command::Repair(tc) });
+            }
+            for who in 0..3u32 {
+                if let Some(id) = a.buildings_of(who, Kind::Barracks).first().copied() {
+                    send(&mut a, &mut b, who, Order::Train { building: id, kind: Kind::Militia });
+                }
+                let ids = a.units_of(who, Kind::Militia);
+                let dest = a.bases[((who + 1) % 3) as usize];
+                send(&mut a, &mut b, who, Order::Units { ids, cmd: Command::AttackMove(dest) });
+            }
+            assert_eq!(a.checksum(), b.checksum(), "copies drifted apart by round {k}");
+        }
+        send(&mut a, &mut b, 1, Order::Resign);
+        send(&mut a, &mut b, 2, Order::Resign);
+        step(&mut a, 0.1);
+        step(&mut b, 0.1);
+        assert_eq!(a.outcome, Some(Outcome::Victory));
+        assert_eq!(b.outcome, Some(Outcome::Defeat));
+    }
+
+    #[test]
+    fn orders_cannot_touch_another_players_things() {
+        let mut g = Game::new_multiplayer(5, MapKind::Lakes, &[Civ::Franks, Civ::Franks], 0);
+        g.players[0].resources = [2000; 4];
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.apply_order(1, Order::Train { building: tc, kind: Kind::Villager });
+        g.apply_order(1, Order::AdvanceAge(tc));
+        g.apply_order(1, Order::Rally { building: tc, pos: Vec2::ZERO });
+        g.apply_order(1, Order::Units { ids: vec![v], cmd: Command::Move(Vec2::ZERO) });
+        g.apply_order(1, Order::Place { kind: Kind::Tree, tiles: vec![(0, 0)], builders: vec![] });
+        g.apply_order(1, Order::Place { kind: Kind::House, tiles: vec![(i32::MIN, i32::MAX - 1)], builders: vec![] });
+        g.apply_order(9, Order::Resign);
+        assert_eq!(g.players[0].resources, [2000; 4]);
+        assert!(g.entity(tc).unwrap().queue.is_empty());
+        assert_ne!(g.entity(tc).unwrap().rally, Vec2::ZERO);
+        assert_eq!(g.entity(v).unwrap().task.kind, TaskKind::Idle);
+    }
+
+    #[test]
+    fn unique_units_need_their_people_and_the_castle_age() {
+        for civ in Civ::ALL {
+            let mut g = Game::new_skirmish(9, MapKind::Lakes, 1, civ);
+            g.players[0].resources = [2000; 4];
+            let (unit, hall) = civ.unique();
+            let tile = g.find_spot_near(hall, g.bases[0]).unwrap();
+            let b = g.spawn_building(hall, 0, tile, true);
+            assert!(!g.train(b, unit), "{civ:?}: too early");
+            g.players[0].age = Age::Castle;
+            assert!(g.train(b, unit), "{civ:?}: refused its own unit");
+            g.players[0].civ = Civ::ALL.into_iter().find(|c| *c != civ);
+            assert!(!g.train(b, unit), "{civ:?}: trained by another people");
+        }
+    }
+
+    #[test]
+    fn research_makes_existing_soldiers_stronger() {
+        let mut g = Game::new_skirmish(9, MapKind::Lakes, 1, Civ::Franks);
+        g.players[0].resources = [2000; 4];
+        g.players[0].age = Age::Feudal;
+        assert!(!g.research(Tech::Weapons, 0), "no Blacksmith yet");
+        let tile = g.find_spot_near(Kind::Blacksmith, g.bases[0]).unwrap();
+        g.spawn_building(Kind::Blacksmith, 0, tile, true);
+        assert!(g.research(Tech::Weapons, 0));
+        assert!(!g.research(Tech::Armour, 0), "one at a time");
+        step(&mut g, Tech::TIME + 0.5);
+        assert_eq!(g.players[0].attack_bonus(Kind::Militia), 1.0);
+        assert_eq!(g.players[0].attack_bonus(Kind::Archer), 0.0);
+        assert!(!g.research(Tech::Weapons, 0), "level 2 needs the Castle Age");
+    }
+
+    #[test]
+    fn market_trades_at_a_loss_and_moves_the_price() {
+        let mut p = Player::new(0, false);
+        p.resources = [100, 0, 500, 0];
+        let before = p.buy_price(Res::Food);
+        assert!(p.trade(Res::Food, false) && p.trade(Res::Food, true));
+        assert_eq!(p.resources[0], 100);
+        assert!(p.resources[2] < 500, "a round trip must not make money");
+        assert!(!p.trade(Res::Gold, true) && !p.trade(Res::Wood, false));
+        p.trade(Res::Food, true);
+        assert!(p.buy_price(Res::Food) > before);
+    }
+
+    #[test]
+    fn standing_wonder_wins_and_a_fallen_one_resets() {
+        let mut g = Game::new_skirmish(9, MapKind::Lakes, 1, Civ::Franks);
+        g.ais.clear();
+        assert!(g.build_locked(Kind::Wonder, 0).is_some());
+        g.players[0].age = Age::Imperial;
+        assert!(g.build_locked(Kind::Wonder, 0).is_none());
+        let tile = g.find_spot_near(Kind::Wonder, g.bases[0]).unwrap();
+        let w = g.spawn_building(Kind::Wonder, 0, tile, true);
+        step(&mut g, 5.0);
+        assert!(g.players[0].wonder_time > 4.0);
+        g.entity_mut(w).unwrap().dead = true;
+        step(&mut g, 0.1);
+        assert_eq!(g.players[0].wonder_time, 0.0);
+        g.spawn_building(Kind::Wonder, 0, tile, true);
+        g.players[0].wonder_time = HOLD_TIME - 0.5;
+        step(&mut g, 1.0);
+        assert_eq!(g.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn preacher_brings_relics_home_and_holding_all_wins() {
+        for kind in MapKind::ALL {
+            let g = Game::new_skirmish(9, kind, 3, Civ::Franks);
+            assert_eq!(g.relics_held(0), (0, RELICS), "{kind:?}");
+        }
+        let mut g = Game::new_skirmish(9, MapKind::Lakes, 1, Civ::Franks);
+        g.ais.clear();
+        let tile = g.find_spot_near(Kind::Temple, g.bases[0]).unwrap();
+        let temple = g.spawn_building(Kind::Temple, 0, tile, true);
+        g.rebuild_blocked();
+        let relics = g.entities.iter().filter(|e| e.kind == Kind::Relic).map(|e| e.id).collect::<Vec<_>>();
+        let at = g.entity(relics[0]).unwrap().pos;
+        let preacher = g.spawn_unit(Kind::Preacher, 0, at + vec2(1.0, 0.0));
+        g.issue_command(&[preacher], Command::Relic(relics[0]), 0);
+        step(&mut g, 1.0);
+        assert_eq!(g.carried_relic(preacher), Some(relics[0]));
+        step(&mut g, 60.0);
+        assert_eq!(g.entity(relics[0]).unwrap().aboard, Some(temple));
+        for r in &relics[1..] {
+            g.entity_mut(*r).unwrap().aboard = Some(temple);
+        }
+        step(&mut g, 1.0);
+        assert!(g.players[0].relic_time > 0.0);
+        // Losing the Temple spills them all and stops the clock.
+        g.entity_mut(temple).unwrap().dead = true;
+        step(&mut g, 0.1);
+        assert_eq!(g.relics_held(0).0, 0);
+        assert_eq!(g.players[0].relic_time, 0.0);
+        assert!(relics.iter().all(|r| g.entity(*r).unwrap().aboard.is_none()));
     }
 
     #[test]

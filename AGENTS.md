@@ -16,3 +16,17 @@ at `~/dev/dinukasal.github.io`. Pushing this repo does not deploy anything.
 5. Check that the live file matches the build:
    `curl -sL "https://dinuka.blog/aoe/aoe.wasm?v=$(date +%s)" | shasum` against
    `shasum web/aoe.wasm`.
+
+## Multiplayer server
+
+v2 (game page + multiplayer WebSocket) runs on the GPU PC in the Docker
+container `age-of-rust`, port 8791, files in `~/age-of-rust`. GitHub Pages cannot
+host it. To update it:
+
+1. Run `cargo test`, `bun test server` and `./web.sh --build`.
+2. `rsync -aR server/server.ts web/index.html web/aoe.wasm web/mq_js_bundle.js <gpu-pc>:age-of-rust/`
+3. On the GPU PC: `docker restart age-of-rust` (this ends running matches).
+4. Check `http://<gpu-pc>:8791/health`.
+
+The container was created with
+`docker run -d --name age-of-rust --restart unless-stopped --memory 256m --user 1000:1000 -p 8791:8791 -v ~/age-of-rust:/app:ro oven/bun:1-alpine bun /app/server/server.ts`.

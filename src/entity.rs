@@ -98,6 +98,10 @@ pub enum Kind {
     BatteringRam,
     Catapult,
     Preacher,
+    Longbowman,
+    AxeThrower,
+    Mangudai,
+    Berserker,
     TownCenter,
     House,
     Farm,
@@ -106,6 +110,9 @@ pub enum Kind {
     Stable,
     SiegeWorkshop,
     Temple,
+    Blacksmith,
+    Market,
+    Wonder,
     WatchTower,
     Dock,
     Wall,
@@ -120,6 +127,8 @@ pub enum Kind {
     StoneMine,
     Fish,
     Tuna,
+    /// Holy treasure: carried by a Preacher, kept in a Temple.
+    Relic,
 }
 
 impl Kind {
@@ -136,6 +145,10 @@ impl Kind {
                 | Kind::BatteringRam
                 | Kind::Catapult
                 | Kind::Preacher
+                | Kind::Longbowman
+                | Kind::AxeThrower
+                | Kind::Mangudai
+                | Kind::Berserker
                 | Kind::FishingBoat
                 | Kind::WarShip
                 | Kind::Galleon
@@ -154,6 +167,9 @@ impl Kind {
                 | Kind::Stable
                 | Kind::SiegeWorkshop
                 | Kind::Temple
+                | Kind::Blacksmith
+                | Kind::Market
+                | Kind::Wonder
                 | Kind::WatchTower
                 | Kind::Dock
                 | Kind::Wall
@@ -184,6 +200,10 @@ impl Kind {
                 | Kind::Chariot
                 | Kind::BatteringRam
                 | Kind::Catapult
+                | Kind::Longbowman
+                | Kind::AxeThrower
+                | Kind::Mangudai
+                | Kind::Berserker
                 | Kind::WarShip
                 | Kind::Galleon
         )
@@ -191,7 +211,18 @@ impl Kind {
 
     /// Mounted units, which spearmen counter.
     pub fn is_cavalry(self) -> bool {
-        matches!(self, Kind::Knight | Kind::HorseArcher | Kind::Chariot)
+        matches!(
+            self,
+            Kind::Knight | Kind::HorseArcher | Kind::Chariot | Kind::Mangudai
+        )
+    }
+
+    /// Soldiers who fight hand to hand on foot (or throw axes).
+    pub fn is_infantry(self) -> bool {
+        matches!(
+            self,
+            Kind::Militia | Kind::Spearman | Kind::Berserker | Kind::AxeThrower
+        )
     }
 
     /// Crewed military machines (siege engines and war carriages). Unlike
@@ -448,6 +479,94 @@ pub fn stats(kind: Kind) -> Stats {
             aggro: 0.0,
             ..Default::default()
         },
+        Kind::Longbowman => Stats {
+            name: "Longbowman",
+            hp: 38.0,
+            speed: 2.8,
+            attack: 7.0,
+            range: 8.0,
+            interval: 1.5,
+            cost: [0, 40, 50, 0],
+            train_time: 17.0,
+            military: true,
+            projectile: true,
+            aggro: 8.5,
+            ..Default::default()
+        },
+        Kind::AxeThrower => Stats {
+            name: "Axe Thrower",
+            hp: 65.0,
+            speed: 3.1,
+            attack: 10.0,
+            range: 3.2,
+            armor: 1.0,
+            interval: 1.4,
+            cost: [60, 0, 35, 0],
+            train_time: 16.0,
+            military: true,
+            projectile: true,
+            aggro: 5.5,
+            ..Default::default()
+        },
+        Kind::Mangudai => Stats {
+            name: "Mangudai",
+            hp: 70.0,
+            speed: 4.1,
+            attack: 7.0,
+            range: 5.0,
+            interval: 1.1,
+            cost: [50, 0, 65, 0],
+            train_time: 19.0,
+            military: true,
+            projectile: true,
+            aggro: 6.0,
+            ..Default::default()
+        },
+        Kind::Berserker => Stats {
+            name: "Berserker",
+            hp: 70.0,
+            speed: 3.4,
+            attack: 12.0,
+            range: 0.6,
+            armor: 1.5,
+            interval: 1.1,
+            cost: [70, 0, 35, 0],
+            train_time: 16.0,
+            military: true,
+            aggro: 5.5,
+            ..Default::default()
+        },
+        Kind::Blacksmith => Stats {
+            name: "Blacksmith",
+            hp: 900.0,
+            radius: 1.0,
+            foot: (2, 2),
+            cost: [0, 150, 0, 0],
+            build_time: 20.0,
+            ..Default::default()
+        },
+        Kind::Market => Stats {
+            name: "Market",
+            hp: 1000.0,
+            radius: 1.5,
+            foot: (3, 3),
+            cost: [0, 175, 0, 0],
+            build_time: 25.0,
+            ..Default::default()
+        },
+        Kind::Wonder => Stats {
+            name: "Wonder",
+            hp: 4800.0,
+            radius: 2.0,
+            foot: (4, 4),
+            cost: [0, 1000, 1000, 500],
+            build_time: 150.0,
+            ..Default::default()
+        },
+        Kind::Relic => Stats {
+            name: "Relic",
+            ..Default::default()
+        },
         Kind::TownCenter => Stats {
             name: "Town Center",
             hp: 2400.0,
@@ -692,6 +811,8 @@ pub enum TaskKind {
     Heal,
     /// Channel a Preacher's power to turn an enemy unit to our side.
     Convert,
+    /// Preacher: pick up a relic, or bring the carried one to a Temple.
+    Relic,
     /// Walk to a friendly transport and go aboard.
     Board,
     /// Sail to a shore and put the passengers on land.
@@ -786,6 +907,14 @@ impl Task {
         }
     }
 
+    pub fn relic(target: u32) -> Self {
+        Self {
+            kind: TaskKind::Relic,
+            target: Some(target),
+            dest: Vec2::ZERO,
+        }
+    }
+
     pub fn boarding(target: u32) -> Self {
         Self {
             kind: TaskKind::Board,
@@ -839,8 +968,9 @@ pub struct Entity {
     pub carry: u32,
     pub carry_res: Option<Res>,
     pub amount: u32,
-    /// When set, this unit is aboard that transport ship and is kept out of
-    /// the world (no movement, combat, rendering or selection).
+    /// When set, this unit is aboard that transport ship (or this relic is
+    /// held by that Preacher or Temple) and is kept out of the world (no
+    /// movement, combat, rendering or selection).
     #[serde(default)]
     pub aboard: Option<u32>,
     /// For a transport: the ids of the units it is carrying.
