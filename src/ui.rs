@@ -1202,7 +1202,7 @@ fn draw_selection_info(g: &Game, pos: Vec2) {
                     first.convert_cooldown.ceil()
                 )
             } else {
-                "Right-click an enemy unit to convert it".to_string()
+                "Right-click a wounded ally to heal, an enemy unit to convert".to_string()
             };
             hud_text(
                 &hint,

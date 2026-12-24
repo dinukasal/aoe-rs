@@ -856,7 +856,7 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
     if selected.is_empty() {
         return;
     }
-    let target = game.pick(game.mouse_world, cam, mouse);
+    let target = game.pick_target(game.mouse_world, cam, mouse);
 
     // Right-clicking the ground (or a resource) with a building selected sets
     // its rally point; a rally on a resource sends trained villagers there.

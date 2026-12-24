@@ -9,6 +9,7 @@ use crate::levels::{LEVELS, Objective};
 use crate::map::{GameMap, Terrain};
 use crate::player::Player;
 use crate::sfx::SfxEvent;
+use crate::units::{unit_base, unit_height};
 use crate::util::{Camera, MAP_H, MAP_W, Rng, TILE_H, TILE_W, format_time};
 
 pub const CARRY_CAP: u32 = 10;
@@ -1568,7 +1569,12 @@ impl Game {
     pub fn nearest_wounded_ally(&self, pos: Vec2, radius: f32, owner: u32) -> Option<u32> {
         let mut best: Option<(f32, u32)> = None;
         for e in &self.entities {
-            if e.dead || !e.kind.is_unit() || e.owner != Some(owner) || e.hp >= e.max_hp {
+            if e.dead
+                || e.aboard.is_some()
+                || !e.kind.is_unit()
+                || e.owner != Some(owner)
+                || e.hp >= e.max_hp
+            {
                 continue;
             }
             let d = e.dist_to(pos);
@@ -2991,7 +2997,37 @@ impl Game {
         }
     }
 
+    /// What a left click selects: the figure under the cursor, else a
+    /// building or resource, else the nearest unit.
     pub fn pick(&self, world: Vec2, cam: &Camera, mouse: Vec2) -> Option<u32> {
+        self.pick_with(world, cam, mouse, |_| true)
+    }
+
+    /// What a right click orders the selection onto. Own units standing around
+    /// a building must not steal the order, unless a Preacher could heal them;
+    /// then the wounded win over healthy units and the Preacher itself.
+    pub fn pick_target(&self, world: Vec2, cam: &Camera, mouse: Vec2) -> Option<u32> {
+        let healing = self
+            .selected
+            .iter()
+            .any(|id| self.entity(*id).is_some_and(|e| e.kind == Kind::Preacher));
+        self.pick_with(world, cam, mouse, |e| {
+            e.owner != Some(self.player)
+                || (healing && e.hp < e.max_hp && self.selected != [e.id])
+        })
+    }
+
+    /// `figure_first` tells which units win over a building drawn behind or in
+    /// front of them (hidden units show through as silhouettes), and over
+    /// other units near the cursor.
+    fn pick_with(
+        &self,
+        world: Vec2,
+        cam: &Camera,
+        mouse: Vec2,
+        figure_first: impl Fn(&Entity) -> bool,
+    ) -> Option<u32> {
+        let mut best_figure: Option<(f32, u32)> = None;
         let mut best_unit: Option<(f32, u32)> = None;
         let mut best_obj: Option<(f32, u32)> = None;
         let mut inside_obj: Option<(f32, u32)> = None;
@@ -3008,8 +3044,18 @@ impl Game {
             if e.kind.is_unit() {
                 let s = cam.world_to_screen(e.pos + vec2(0.0, -0.15));
                 let d = s.distance(mouse);
-                if d < 22.0 * cam.zoom && best_unit.map_or(true, |(bd, _)| d < bd) {
-                    best_unit = Some((d, e.id));
+                let reach = 22.0 * cam.zoom;
+                let first = figure_first(e);
+                let rank = if first { d } else { d + reach };
+                if d < reach && best_unit.map_or(true, |(bd, _)| rank < bd) {
+                    best_unit = Some((rank, e.id));
+                }
+                if first {
+                    if let Some(d) = figure_hit(e, cam, mouse) {
+                        if best_figure.map_or(true, |(bd, _)| d < bd) {
+                            best_figure = Some((d, e.id));
+                        }
+                    }
                 }
             } else {
                 let min = e.footprint_min();
@@ -3038,10 +3084,11 @@ impl Game {
             }
         }
         // A building or resource tile under the cursor wins over units that
-        // merely overlap it on screen. Units cannot stand inside footprints,
+        // are merely near the cursor. Units cannot stand inside footprints,
         // so this makes large buildings like a Town Center easy to click for
         // selection and right-click repairs even when villagers mill around.
-        inside_obj
+        best_figure
+            .or(inside_obj)
             .map(|(_, id)| id)
             .or_else(|| best_unit.map(|(_, id)| id))
             .or_else(|| best_obj.map(|(_, id)| id))
@@ -3656,6 +3703,13 @@ fn building_sprite_hit(e: &Entity, cam: &Camera, mouse: Vec2) -> bool {
     mouse.y + height_px >= diamond_low && mouse.y <= diamond_high
 }
 
+/// Distance from the cursor to the middle of a unit's drawn body, if on it.
+fn figure_hit(e: &Entity, cam: &Camera, mouse: Vec2) -> Option<f32> {
+    let half = vec2(unit_base(e.kind).0 * 0.75, unit_height(e.kind) * 0.5) * cam.zoom;
+    let d = mouse - (cam.world_to_screen(e.pos) - vec2(0.0, half.y));
+    (d.x.abs() <= half.x && d.y.abs() <= half.y).then(|| d.length())
+}
+
 fn formation_offset(k: usize) -> Vec2 {
     if k == 0 {
         return Vec2::ZERO;
@@ -3924,6 +3978,43 @@ mod tests {
     }
 
     #[test]
+    fn units_showing_through_a_building_can_be_clicked() {
+        let mut g = Game::new(23);
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        let tc_pos = g.entity(tc).unwrap().pos;
+        g.entities.retain(|e| !e.kind.is_unit());
+        let behind = tc_pos - vec2(2.2, 2.2);
+        let mut cam = Camera::new();
+        cam.center = tc_pos;
+        for zoom in [0.6, 1.0, 2.0] {
+            cam.zoom = zoom;
+            let body = cam.world_to_screen(behind) - vec2(0.0, 16.0 * zoom);
+            let world = cam.screen_to_world(body);
+            // Nothing there yet: the click lands on the building.
+            assert_eq!(g.pick(world, &cam, body), Some(tc));
+            let own = g.spawn_unit(Kind::Villager, 0, behind);
+            assert_eq!(g.pick(world, &cam, body), Some(own));
+            // A repair order still reaches the building...
+            assert_eq!(g.pick_target(world, &cam, body), Some(tc));
+            // ...as does a click beside the figure.
+            let beside = body + vec2(20.0 * zoom, 0.0);
+            assert_eq!(g.pick(cam.screen_to_world(beside), &cam, beside), Some(tc));
+            // Enemies hiding there can be attacked, wounded allies healed.
+            g.entities.retain(|e| e.id != own);
+            let foe = g.spawn_unit(Kind::Militia, 1, behind);
+            assert_eq!(g.pick_target(world, &cam, body), Some(foe));
+            g.entities.retain(|e| e.id != foe);
+            let hurt = g.spawn_unit(Kind::Militia, 0, behind);
+            g.entity_mut(hurt).unwrap().hp = 20.0;
+            let preacher = g.spawn_unit(Kind::Preacher, 0, tc_pos + vec2(6.0, 0.0));
+            g.selected = vec![preacher];
+            assert_eq!(g.pick_target(world, &cam, body), Some(hurt));
+            g.entities.retain(|e| !e.kind.is_unit());
+            g.selected.clear();
+        }
+    }
+
+    #[test]
     fn full_health_buildings_are_not_repairable() {
         let mut g = Game::new(23);
         g.players[0].resources = [1000; 4];
@@ -3957,6 +4048,28 @@ mod tests {
             g.players[0].resources[Res::Gold.idx()] < gold,
             "repair cost no gold"
         );
+    }
+
+    #[test]
+    fn preacher_right_click_picks_the_wounded_unit_in_a_crowd() {
+        let mut g = Game::new(22);
+        g.entities.clear();
+        let spot = g.nearest_walkable_tile(g.bases[0]).unwrap();
+        let p = vec2(spot.0 as f32 + 0.5, spot.1 as f32 + 0.5);
+        let mut cam = Camera::new();
+        cam.center = p;
+        let hurt = g.spawn_unit(Kind::Militia, 0, p);
+        g.entity_mut(hurt).unwrap().hp = 20.0;
+        g.spawn_unit(Kind::Militia, 0, p + vec2(0.1, -0.1));
+        let preacher = g.spawn_unit(Kind::Preacher, 0, p + vec2(0.2, -0.2));
+        g.entity_mut(preacher).unwrap().hp = 20.0;
+        g.selected = vec![preacher];
+        // On the figures, and just beside their feet.
+        for off in [vec2(6.0, -16.0), vec2(14.0, 2.0)] {
+            let mouse = cam.world_to_screen(p) + off;
+            let world = cam.screen_to_world(mouse);
+            assert_eq!(g.pick_target(world, &cam, mouse), Some(hurt), "click at {off}");
+        }
     }
 
     #[test]

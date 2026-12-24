@@ -49,6 +49,20 @@ pub fn unit_height(kind: Kind) -> f32 {
     }
 }
 
+/// Radii of the patch of ground a unit covers on screen.
+pub fn unit_base(kind: Kind) -> (f32, f32) {
+    match kind {
+        Kind::Knight | Kind::HorseArcher => (17.0, 8.0),
+        Kind::Chariot => (26.0, 12.0),
+        Kind::BatteringRam | Kind::Catapult => (22.0, 11.0),
+        Kind::FishingBoat => (18.0, 8.5),
+        Kind::TransportShip => (30.0, 13.0),
+        Kind::WarShip => (32.0, 13.0),
+        Kind::Galleon => (45.0, 18.0),
+        _ => (10.0, 5.0),
+    }
+}
+
 fn walking(e: &Entity) -> bool {
     e.path_i < e.path.len()
 }

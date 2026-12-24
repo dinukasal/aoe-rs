@@ -8,7 +8,7 @@ use crate::game::{CONVERT_TIME, Game};
 use crate::ground::{draw_fog, draw_ground};
 use crate::map::Terrain;
 use crate::model::{Model, TILE, alpha, mix, push_quad, rgb, shade};
-use crate::units::{unit_height, unit_model};
+use crate::units::{unit_base, unit_height, unit_model};
 use crate::util::{
     Camera as IsoCamera, TILE_H, TILE_W, draw_diamond, draw_ellipse_fill, draw_ellipse_ring, gold,
     hash2, player_color, visible_tile_bounds,
@@ -442,16 +442,7 @@ fn draw_unit(g: &Game, cam: &IsoCamera, e: &Entity) {
     let selected = g.selected.contains(&e.id);
     let walking = e.path_i < e.path.len();
     let naval = e.kind.is_naval();
-    let (rx, ry) = match e.kind {
-        Kind::Knight | Kind::HorseArcher => (17.0, 8.0),
-        Kind::Chariot => (26.0, 12.0),
-        Kind::BatteringRam | Kind::Catapult => (22.0, 11.0),
-        Kind::FishingBoat => (18.0, 8.5),
-        Kind::TransportShip => (30.0, 13.0),
-        Kind::WarShip => (32.0, 13.0),
-        Kind::Galleon => (45.0, 18.0),
-        _ => (10.0, 5.0),
-    };
+    let (rx, ry) = unit_base(e.kind);
     // Dust kicked up on land, foam at sea.
     if naval {
         draw_wake(g, s, z, e, walking, rx);
