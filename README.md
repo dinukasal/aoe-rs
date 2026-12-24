@@ -2,7 +2,7 @@
 
 A playable isometric real-time strategy game in the spirit of **Age of Empires**, written entirely in Rust with [macroquad](https://macroquad.rs). All art is generated in code at runtime (shaded 3D models for units, vehicles, ships and buildings, and a shader for the ground and water), so no copyrighted game assets are needed.
 
-![screenshot](screenshot.png)
+![Every unit and building in Age of Rust version 2](screenshot.jpg)
 
 ## Features
 
