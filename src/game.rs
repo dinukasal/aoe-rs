@@ -3451,7 +3451,11 @@ impl Game {
                 // Tall buildings are drawn well above their ground footprint,
                 // so also hit-test the vertical prism of their sprite. Without
                 // this, clicking the visible body of a Town Center misses it.
-                let sprite_hit = e.kind.is_building() && building_sprite_hit(e, cam, mouse);
+                let sprite_hit = if e.kind.is_building() {
+                    building_sprite_hit(e, cam, mouse)
+                } else {
+                    resource_sprite_hit(e, cam, mouse)
+                };
                 if world_hit || sprite_hit {
                     let depth = e.pos.x + e.pos.y;
                     if best_obj.map_or(true, |(bd, _)| depth > bd) {
@@ -4127,6 +4131,19 @@ fn building_sprite_hit(e: &Entity, cam: &Camera, mouse: Vec2) -> bool {
     mouse.y + height_px >= diamond_low && mouse.y <= diamond_high
 }
 
+/// Whether the cursor is on the part of a tree, rock or bush that is drawn
+/// above its ground tile.
+fn resource_sprite_hit(e: &Entity, cam: &Camera, mouse: Vec2) -> bool {
+    let (half_w, height) = match e.kind {
+        Kind::Tree => (14.0, 42.0),
+        Kind::GoldMine | Kind::StoneMine => (16.0, 24.0),
+        Kind::BerryBush => (12.0, 20.0),
+        _ => return false,
+    };
+    let d = (mouse - cam.world_to_screen(e.pos)) / cam.zoom;
+    d.x.abs() <= half_w && d.y <= 0.0 && d.y >= -height
+}
+
 /// Distance from the cursor to the middle of a unit's drawn body, if on it.
 fn figure_hit(e: &Entity, cam: &Camera, mouse: Vec2) -> Option<f32> {
     let half = vec2(unit_base(e.kind).0 * 0.75, unit_height(e.kind) * 0.5) * cam.zoom;
@@ -4399,6 +4416,26 @@ mod tests {
         );
         // The same building can still be hit by its ground footprint.
         assert_eq!(g.pick(tc_pos, &cam, base), Some(tc));
+    }
+
+    #[test]
+    fn right_click_hits_the_drawn_top_of_a_resource() {
+        let mut g = Game::new(23);
+        let spot = g.bases[0] + vec2(4.0, 0.0);
+        g.entities.clear();
+        let mut cam = Camera::new();
+        cam.center = spot;
+        for (kind, up) in [(Kind::Tree, 38.0), (Kind::GoldMine, 21.0), (Kind::StoneMine, 21.0), (Kind::BerryBush, 18.0)] {
+            let id = g.spawn_resource(kind, spot);
+            for zoom in [0.6, 1.0, 2.0] {
+                cam.zoom = zoom;
+                let top = cam.world_to_screen(spot) - vec2(0.0, up * zoom);
+                assert_eq!(g.pick_target(cam.screen_to_world(top), &cam, top), Some(id), "{kind:?}");
+                let above = top - vec2(0.0, 12.0 * zoom);
+                assert_eq!(g.pick_target(cam.screen_to_world(above), &cam, above), None, "{kind:?}");
+            }
+            g.entities.clear();
+        }
     }
 
     #[test]
