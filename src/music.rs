@@ -5,7 +5,7 @@
 
 use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound, stop_sound};
 
-use crate::sfx::wav_bytes;
+use crate::sfx::{brass, room, wav_bytes};
 
 const RATE: u32 = 44_100;
 const TAU: f32 = std::f32::consts::TAU;
@@ -135,15 +135,18 @@ fn add_note(buf: &mut [f32], start: f32, dur: f32, freq: f32, amp: f32, voice: V
         let sine = (phase * TAU).sin();
         let (wave, env) = match voice {
             Voice::Pluck => {
-                let w = sine * 0.7 + (phase * 2.0 * TAU).sin() * 0.2 + (phase * 3.0 * TAU).sin() * 0.1;
-                (w, (t * 30.0).min(1.0) * (-3.0 * t).exp())
+                // Like a real string, the high partials die first.
+                let mut w = 0.0;
+                for h in 1..=6 {
+                    let h = h as f32;
+                    w += (phase * h * TAU).sin() / h * (-(h - 1.0) * 2.5 * t).exp();
+                }
+                (w * 0.7, (t * 60.0).min(1.0) * (-3.0 * t).exp() * (1.0 - t))
             }
             Voice::Pad => (sine, (t * 8.0).min(1.0) * (1.0 - t).min(1.0).powf(0.6)),
             Voice::Bass => (sine + 0.3 * (phase * 2.0 * TAU).sin(), (t * 40.0).min(1.0) * (-1.4 * t).exp()),
             Voice::Horn => {
-                let square = if phase < 0.5 { 1.0 } else { -1.0 };
-                let w = square * 0.45 + sine * 0.55;
-                (w, (t * 12.0).min(1.0) * (1.0 - t).min(1.0))
+                (brass(phase, t), (t * 12.0).min(1.0) * (1.0 - t).min(1.0))
             }
             Voice::Drum => {
                 noise ^= noise << 13;
@@ -160,6 +163,7 @@ fn add_note(buf: &mut [f32], start: f32, dur: f32, freq: f32, amp: f32, voice: V
 /// Normalises the track and applies a very short fade at both ends so the
 /// loop seam does not click.
 fn finish(mut buf: Vec<f32>) -> Vec<f32> {
+    room(&mut buf, 0.45, true);
     let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     if peak > 0.6 {
         let k = 0.6 / peak;

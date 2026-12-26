@@ -7,7 +7,7 @@ use macroquad::prelude::*;
 use crate::ai::Difficulty;
 use crate::entity::*;
 use crate::game::{Game, HOLD_TIME, MapKind, Outcome, SaveEntry, player_name};
-use crate::levels::{CampaignProgress, LEVELS};
+use crate::levels::{CampaignProgress, LEVELS, Level};
 use crate::net;
 use crate::player::{Civ, Player, TRADE_LOT, Tech};
 use crate::model::alpha;
@@ -24,6 +24,10 @@ pub enum UiAction {
     /// Buy (true) or sell one lot of a resource at the Market.
     Trade(Res, bool),
     Stop,
+    /// Destroy the selection, or cancel it if it is still being built.
+    Delete,
+    /// Lock or unlock the selected gates.
+    LockGate,
     Speed(f32),
     Pause,
     Menu,
@@ -1162,6 +1166,16 @@ fn draw_bottom_panel(
                     actions.push(UiAction::Stop);
                 }
             }
+            if primary.kind == Kind::Gate && primary.is_complete_building() {
+                let label = if primary.locked { "Unlock" } else { "Lock" };
+                if draw_btn(next(), label, "L", &[0; 4], true, mouse, clicked) {
+                    actions.push(UiAction::LockGate);
+                }
+            }
+            let label = if primary.is_foundation() { "Cancel" } else { "Delete" };
+            if draw_btn(next(), label, "Del", &[0; 4], true, mouse, clicked) {
+                actions.push(UiAction::Delete);
+            }
         }
     } else if phone {
         let mut y = by + 12.0;
@@ -1928,13 +1942,22 @@ pub fn draw_level_select(progress: &CampaignProgress) -> LevelChoice {
     let mouse = ui_mouse();
     let clicked = ui_clicked();
 
-    let panel_w = (w - if phone { 20.0 } else { 120.0 }).min(880.0);
+    let panel_w = (w - if phone { 20.0 } else { 120.0 }).min(1160.0);
     let x0 = (w - panel_w) / 2.0;
     let top = h * if phone { 0.16 } else { 0.20 };
-    let row_h = ((h - top - 52.0) / LEVELS.len() as f32).min(86.0);
+    // Two columns wherever the screen is wide enough.
+    let cols = if w > h { 2 } else { 1 };
+    let rows = LEVELS.len().div_ceil(cols);
+    let row_h = ((h - top - 52.0) / rows as f32).min(86.0);
+    let col_w = panel_w / cols as f32;
 
     for (i, level) in LEVELS.iter().enumerate() {
-        let r = Rect::new(x0, top + i as f32 * row_h, panel_w, row_h - 10.0);
+        let r = Rect::new(
+            x0 + (i / rows) as f32 * col_w,
+            top + (i % rows) as f32 * row_h,
+            col_w - if cols > 1 { 10.0 } else { 0.0 },
+            row_h - (row_h * 0.12).min(10.0),
+        );
         let unlocked = progress.is_unlocked(i);
         let done = progress.is_completed(i);
         let hover = contains(r, mouse) && unlocked;
@@ -2933,6 +2956,33 @@ pub fn draw_escape_menu(g: &Game, entries: &[SaveEntry], view: EscapeView) -> Es
     }
 }
 
+/// A mission's story and goal, shown before it starts.
+pub fn draw_briefing(level: &Level, objective: &str) {
+    let _ui = UiCamera::new();
+    let w = ui_size().x;
+    let h = ui_size().y;
+    let (size, line_h) = if compact() { (13.0, 18.0) } else { (18.0, 26.0) };
+    let pw = (w - 24.0).min(640.0);
+    let story = wrap_text(level.story, pw - 40.0, size);
+    let goal = wrap_text(&format!("Objective: {objective}"), pw - 40.0, size);
+    let ph = (story.len() + goal.len()) as f32 * line_h + 120.0;
+    let r = Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
+    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.09, 0.08, 0.06, 0.98));
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, gold());
+    let title = fit_text_size(level.name, pw - 40.0, 30.0, 14.0);
+    center_text(level.name, w / 2.0, r.y + 40.0, title, gold());
+    let mut y = r.y + 72.0;
+    for (lines, color, gap) in [(story, parchment(), 12.0), (goal, gold(), 0.0)] {
+        for l in lines {
+            draw_text(&l, r.x + 20.0, y, size, color);
+            y += line_h;
+        }
+        y += gap;
+    }
+    center_text("Click or tap to begin", w / 2.0, r.y + r.h - 14.0, 13.0, gray());
+}
+
 pub fn draw_help() {
     let _ui = UiCamera::new();
     let w = ui_size().x;
@@ -2994,6 +3044,8 @@ pub fn draw_help() {
         "Q / W / E / R         command-panel hotkeys",
         "A then click          attack-move with soldiers",
         "X                     stop selected units",
+        "Delete / Backspace    delete selection, or cancel a construction",
+        "L                     lock / unlock selected gates",
         "P                     pause      M  mute      Esc  menu      F1  this help",
         "F5 / F9               save / load game  (also Cmd/Ctrl+S / O)",
         "Autosave              every few seconds; latest appears in LOAD GAME",

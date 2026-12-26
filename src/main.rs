@@ -191,6 +191,11 @@ async fn main() {
     }
     let mut progress = CampaignProgress::load(PROGRESS_FILE);
     let mut help = false;
+    // The story of a mission, shown before it starts.
+    let mut briefing = screen_env.as_deref() == Some("briefing");
+    if briefing {
+        game = Game::new_level_with_seed(LEVELS.len() - 1, 0);
+    }
     let mut escape: Option<EscapeView> = match screen_env.as_deref() {
         Some("escape") => Some(EscapeView::Main),
         Some("loadgame") => Some(EscapeView::Saves),
@@ -377,6 +382,7 @@ async fn main() {
                                 cam.center = loaded.selection_center().unwrap_or(loaded.bases[loaded.player as usize]);
                                 cam.clamp();
                                 game = loaded;
+                                briefing = false;
                                 drag_start = None;
                                 attack_move = false;
                                 screen = Screen::Playing;
@@ -399,6 +405,7 @@ async fn main() {
                 LevelChoice::Start(i) => {
                     sfx.play(SfxEvent::Click);
                     game = Game::new_level_with_seed(i, random_seed());
+                    briefing = true;
                     cam = Camera::new();
                     cam.center = game.bases[game.player as usize];
                     drag_start = None;
@@ -480,6 +487,7 @@ async fn main() {
                             cam.center = loaded.selection_center().unwrap_or(loaded.bases[loaded.player as usize]);
                             cam.clamp();
                             game = loaded;
+                            briefing = false;
                             drag_start = None;
                             attack_move = false;
                         }
@@ -493,6 +501,8 @@ async fn main() {
             } else if is_key_pressed(KeyCode::Escape) {
                 if help {
                     help = false;
+                } else if briefing {
+                    briefing = false;
                 } else if let Some(view) = escape {
                     escape = if view == EscapeView::Main {
                         None
@@ -517,7 +527,7 @@ async fn main() {
             if let Some(n) = &mut net {
                 n.advance(&mut game, dt);
             }
-            if !help {
+            if !help && !briefing {
                 if escape.is_none() {
                     pan_camera(&mut cam, dt, mouse);
                     zoom_camera(&mut cam, mouse);
@@ -606,6 +616,11 @@ async fn main() {
                 if is_mouse_button_released(MouseButton::Left) {
                     help = false;
                 }
+            } else if let (true, Some(i)) = (briefing, game.level_id) {
+                ui::draw_briefing(&LEVELS[i], &game.objective_text());
+                if is_mouse_button_released(MouseButton::Left) || is_key_pressed(KeyCode::Enter) {
+                    briefing = false;
+                }
             } else {
                 let actions = ui::draw_ui(&game, &cam);
                 if !actions.is_empty() {
@@ -666,6 +681,7 @@ async fn main() {
                                             loaded.selection_center().unwrap_or(loaded.bases[loaded.player as usize]);
                                         cam.clamp();
                                         game = loaded;
+                                        briefing = false;
                                         drag_start = None;
                                         attack_move = false;
                                         escape = None;
@@ -708,6 +724,7 @@ async fn main() {
                             if let Some(i) = game.level_id {
                                 if i + 1 < LEVELS.len() {
                                     game = Game::new_level_with_seed(i + 1, random_seed());
+                                    briefing = true;
                                     cam = Camera::new();
                                     cam.center = game.bases[game.player as usize];
                                     drag_start = None;
@@ -1103,8 +1120,8 @@ fn right_click(game: &mut Game, cam: &Camera, mouse: Vec2) {
         {
             Command::Repair(tid)
         }
-        Some((tid, t)) if t.owner == Some(game.player) && t.kind == Kind::Farm => Command::Gather(tid),
         Some((tid, t)) if t.owner == Some(game.player) && t.is_foundation() => Command::Build(tid),
+        Some((tid, t)) if t.owner == Some(game.player) && t.kind == Kind::Farm => Command::Gather(tid),
         _ => Command::Move(game.mouse_world),
     };
     command(game, &selected, cmd);
@@ -1118,6 +1135,13 @@ fn handle_hotkeys(game: &mut Game, cam: &mut Camera, attack_move: &mut bool) {
     if is_key_pressed(KeyCode::X) {
         let ids = game.selected.clone();
         command(game, &ids, Command::Stop);
+    }
+    // Mac laptops label Backspace "delete".
+    if is_key_pressed(KeyCode::Delete) || is_key_pressed(KeyCode::Backspace) {
+        game.order(Order::Delete(game.selected.clone()));
+    }
+    if is_key_pressed(KeyCode::L) {
+        toggle_gates(game);
     }
     if is_key_pressed(KeyCode::A) {
         let has_military = game.selected.iter().any(|id| {
@@ -1382,6 +1406,15 @@ fn selected_ids_of(game: &Game, kind: Kind) -> Vec<u32> {
         .collect()
 }
 
+/// Locks the selected gates, or unlocks them if the first is locked.
+fn toggle_gates(game: &mut Game) {
+    let gates = selected_ids_of(game, Kind::Gate);
+    if let Some(first) = gates.first().and_then(|id| game.entity(*id)) {
+        let locked = !first.locked;
+        game.order(Order::Lock { gates, locked });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // UI actions
 // ---------------------------------------------------------------------------
@@ -1428,6 +1461,8 @@ fn apply_ui(action: UiAction, game: &mut Game, cam: &mut Camera) {
             let ids = game.selected.clone();
             command(game, &ids, Command::Stop);
         }
+        UiAction::Delete => game.order(Order::Delete(game.selected.clone())),
+        UiAction::LockGate => toggle_gates(game),
         UiAction::Speed(s) => game.speed = s,
         UiAction::Pause => game.paused = !game.paused,
         // The menu needs to touch app-level state (saves, overlay view), so

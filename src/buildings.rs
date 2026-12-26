@@ -294,7 +294,7 @@ pub fn building_model(e: &Entity, origin: Vec2, zoom: f32, time: f32) -> Model {
         Kind::WatchTower => watch_tower(m, team, time),
         Kind::Dock => dock(m, team, time),
         Kind::Wall => wall(m, team),
-        Kind::Gate => gate(m, team),
+        Kind::Gate => gate(m, team, e.locked),
         Kind::Farm => farm(m, team, time),
         _ => {}
     }
@@ -849,13 +849,20 @@ fn wall(m: &mut Model, team: Color) {
     merlons(m, vec2(-h, -h), vec2(h, h), 22.0, 3, 5.0, STONE);
 }
 
-fn gate(m: &mut Model, team: Color) {
+fn gate(m: &mut Model, team: Color, locked: bool) {
     let h = crate::model::TILE * 0.5;
     stone_block(m, vec3(-h, -h, 0.0), vec3(h, h, 27.0), STONE);
     // A passage on both visible faces with a raised portcullis.
     for s in [Side::Y(h + 0.2), Side::X(h + 0.2)] {
         arch(m, s, 0.0, 13.0, 0.0, 24.0, shade(STONE, 1.12));
-        arch(m, s, 0.0, 10.5, 0.0, 21.5, DARK);
+        arch(m, s, 0.0, 10.5, 0.0, 21.5, if locked { PLANK } else { DARK });
+        if locked {
+            // Barred doors.
+            for z in [4.0, 9.0] {
+                patch(m, s, -10.0, 10.0, z, z + 1.6, TIMBER);
+            }
+            patch(m, s, -0.5, 0.5, 0.0, 20.0, DARK);
+        }
         for k in -2i32..=2 {
             let a = k as f32 * 4.0;
             patch(m, s, a - 0.6, a + 0.6, 12.0, 21.0 - (k * k) as f32 * 1.4, rgb(0.50, 0.50, 0.54));

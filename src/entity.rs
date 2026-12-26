@@ -249,7 +249,8 @@ impl Kind {
         matches!(self, Kind::Fish | Kind::Tuna)
     }
 
-    /// Blocks the pathfinding grid. Gates are doorways and let everyone through.
+    /// Blocks the pathfinding grid. Gates are doorways and let everyone through
+    /// unless they are locked.
     pub fn blocks(self) -> bool {
         if self == Kind::Gate {
             return false;
@@ -851,10 +852,11 @@ impl Task {
         }
     }
 
-    pub fn returning() -> Self {
+    /// Drop off the load, remembering the node to go back to.
+    pub fn returning(from: Option<u32>) -> Self {
         Self {
             kind: TaskKind::Return,
-            target: None,
+            target: from,
             dest: Vec2::ZERO,
         }
     }
@@ -977,6 +979,9 @@ pub struct Entity {
     #[serde(default)]
     pub passengers: Vec<u32>,
     pub build_progress: f32,
+    /// A locked Gate is shut to everyone, its owner included.
+    #[serde(default)]
+    pub locked: bool,
     /// Conversion channel progress for a Preacher (seconds accumulated).
     #[serde(default)]
     pub convert_progress: f32,
@@ -1027,6 +1032,7 @@ impl Entity {
             aboard: None,
             passengers: Vec::new(),
             build_progress: 1.0,
+            locked: false,
             convert_progress: 0.0,
             convert_cooldown: 0.0,
             repair_debt: [0.0; 4],

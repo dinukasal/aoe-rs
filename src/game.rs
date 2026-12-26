@@ -62,6 +62,9 @@ pub enum Order {
     Place { kind: Kind, tiles: Vec<(i32, i32)>, builders: Vec<u32> },
     Research(Tech),
     Trade { res: Res, buy: bool },
+    /// Destroy your own units and buildings, or cancel foundations.
+    Delete(Vec<u32>),
+    Lock { gates: Vec<u32>, locked: bool },
     /// Sent by the server when a player leaves.
     Resign,
 }
@@ -357,6 +360,8 @@ impl Game {
         g.players[1].resources = level.enemy_res;
         g.players[0].age = level.player_age;
         g.players[1].age = level.enemy_age;
+        g.players[0].civ = level.civs.0;
+        g.players[1].civ = level.civs.1;
         g.players[0].age_target = None;
         g.players[1].age_target = None;
         g.ais[0].set_difficulty(
@@ -2135,6 +2140,7 @@ impl Game {
         let armor = stats(t.kind).armor
             + target_owner.map_or(0.0, |o| self.players[o as usize].armour_bonus(t.kind));
         let target_kind = t.kind;
+        let target_pos = t.pos;
         let was_complete_building = t.is_complete_building();
         let was_recently_hit = t.attacked_timer > 0.0;
         let dmg = (atk - armor).max(1.0);
@@ -2148,6 +2154,9 @@ impl Game {
             }
         }
         if killed {
+            if target_kind.is_building() && self.visible_at_pos(target_pos) {
+                self.play_sfx(SfxEvent::Crumble);
+            }
             if target_owner == Some(self.player) {
                 self.losses += 1;
             } else if target_owner.is_some() {
@@ -2286,11 +2295,11 @@ impl Game {
         let carts = self.players[self.entities[i].owner.unwrap_or(0) as usize].level(Tech::Carts);
         let cap = CARRY_CAP + 4 * carts as u32;
         if self.entities[i].carry >= cap {
-            self.entities[i].task = Task::returning();
+            self.entities[i].task = Task::returning(self.entities[i].task.target);
             return;
         }
         let Some(tid) = self.entities[i].task.target else {
-            self.entities[i].task = Task::returning();
+            self.entities[i].task = Task::returning(None);
             return;
         };
         let (_node_pos, node_ok) = match self.entity(tid) {
@@ -2313,7 +2322,7 @@ impl Game {
         };
         if !node_ok {
             if self.entities[i].carry > 0 {
-                self.entities[i].task = Task::returning();
+                self.entities[i].task = Task::returning(Some(tid));
             } else {
                 self.retarget_gather(i);
             }
@@ -2343,14 +2352,15 @@ impl Game {
                 self.entities[i].carry += amt;
                 self.entities[i].carry_res = self.entities[ni].kind.resource();
                 if self.entities[i].owner == Some(self.player) {
-                    self.play_sfx(SfxEvent::Chop);
+                    let mine = matches!(self.entities[ni].kind, Kind::GoldMine | Kind::StoneMine);
+                    self.play_sfx(if mine { SfxEvent::Mine } else { SfxEvent::Chop });
                 }
                 if self.entities[ni].amount == 0 {
                     self.entities[ni].dead = true;
                 }
             }
             if self.entities[i].carry >= cap {
-                self.entities[i].task = Task::returning();
+                self.entities[i].task = Task::returning(Some(tid));
             }
         } else {
             if self.path_done(i) && !self.path_unit_to_entity(i, tid) {
@@ -2359,6 +2369,27 @@ impl Game {
                 return;
             }
             self.move_unit(i, dt);
+        }
+    }
+
+    /// Back to work after a drop-off. A villager keeps the farm it was given,
+    /// or a node of a new resource; otherwise the nearest node will do.
+    fn resume_gather(&mut self, i: usize) {
+        let e = &self.entities[i];
+        let assigned = e.task.target.and_then(|t| self.entity(t)).filter(|t| {
+            t.kind.resource().is_some()
+                && if t.kind == Kind::Farm {
+                    t.owner == e.owner && t.is_complete_building()
+                } else {
+                    t.kind.resource() != e.carry_res
+                }
+        });
+        match assigned.map(|t| t.id) {
+            Some(tid) => {
+                self.entities[i].task = Task::gather(tid);
+                self.path_unit_to_entity(i, tid);
+            }
+            None => self.retarget_gather(i),
         }
     }
 
@@ -2382,7 +2413,10 @@ impl Game {
                     && (e.kind.is_fish() == naval
                         || (netter && e.kind.is_fish() && self.fish_near_shore(e.id)))
                     && (e.kind.is_resource()
-                        || (e.kind == Kind::Farm && e.owner == owner && !naval))
+                        || (e.kind == Kind::Farm
+                            && e.owner == owner
+                            && e.is_complete_building()
+                            && !naval))
                     && res.map_or(true, |r| e.kind.resource() == Some(r))
             })
             .map(|e| (e.id, e.pos.distance_squared(pos)))
@@ -2478,7 +2512,7 @@ impl Game {
 
     fn update_return(&mut self, i: usize, dt: f32) {
         if self.entities[i].carry == 0 {
-            self.retarget_gather(i);
+            self.resume_gather(i);
             return;
         }
         let owner = self.entities[i].owner.unwrap_or(0);
@@ -2507,7 +2541,7 @@ impl Game {
             if owner == self.player {
                 self.play_sfx(SfxEvent::Deposit);
             }
-            self.retarget_gather(i);
+            self.resume_gather(i);
         } else {
             if self.path_done(i) && !self.path_unit_to_entity(i, drop) {
                 self.set_idle(i);
@@ -2531,7 +2565,15 @@ impl Game {
             _ => (false, 0.0),
         };
         if !is_foundation {
-            self.set_idle(i);
+            // Finished by someone else or cancelled: on to the next order.
+            let e = &mut self.entities[i];
+            if e.build_queue.is_empty() {
+                self.set_idle(i);
+            } else {
+                e.task = Task::building(e.build_queue.remove(0));
+                e.path.clear();
+                e.path_i = 0;
+            }
             return;
         }
         let dist = self
@@ -2989,6 +3031,25 @@ impl Game {
                     }
                 }
             }
+            Order::Delete(ids) => {
+                for id in ids.into_iter().take(400) {
+                    self.delete(id, owner);
+                }
+            }
+            Order::Lock { gates, locked } => {
+                for id in gates.into_iter().take(400) {
+                    if let Some(g) = self.entity_mut(id) {
+                        if g.owner == Some(owner) && g.kind == Kind::Gate && g.is_complete_building() {
+                            g.locked = locked;
+                        }
+                    }
+                }
+                self.rebuild_blocked();
+                self.reroute_blocked_units();
+                if owner == self.player {
+                    self.play_sfx(SfxEvent::Command);
+                }
+            }
             Order::Resign => {
                 for e in &mut self.entities {
                     if e.owner == Some(owner) {
@@ -2998,6 +3059,64 @@ impl Game {
                 self.notify(format!("{} left the game", player_name(owner)));
             }
             _ => {}
+        }
+    }
+
+    /// Destroys one of `owner`'s units or buildings. A foundation gives back
+    /// the unbuilt share of its price, and queued training is refunded.
+    fn delete(&mut self, id: u32, owner: u32) {
+        let Some(i) = self.index_of(id) else { return };
+        let e = &self.entities[i];
+        if e.owner != Some(owner) || e.aboard.is_some() {
+            return;
+        }
+        let kind = e.kind;
+        if kind == Kind::TownCenter && self.count_kind(owner, kind) == 1 {
+            if owner == self.player {
+                self.notify_error("You cannot delete your last Town Center");
+            }
+            return;
+        }
+        let p = &mut self.players[owner as usize];
+        let mut refund = p.cost(kind).map(|c| (c as f32 * (1.0 - e.build_progress)).round() as u32);
+        for q in &e.queue {
+            let cost = p.cost(q.kind);
+            for (r, c) in refund.iter_mut().zip(cost) {
+                *r += c;
+            }
+        }
+        for res in Res::ALL {
+            p.add(res, refund[res.idx()]);
+        }
+        self.entities[i].dead = true;
+        if kind.is_transport() {
+            self.lose_transport_cargo(id);
+        }
+        if owner == self.player {
+            self.play_sfx(if kind.is_building() { SfxEvent::Crumble } else { SfxEvent::Command });
+        }
+    }
+
+    /// Sends walkers whose way was just shut (by a locked gate) around it.
+    fn reroute_blocked_units(&mut self) {
+        let tile = |p: Vec2| (p.x.floor() as i32, p.y.floor() as i32);
+        for i in 0..self.entities.len() {
+            let e = &self.entities[i];
+            let Some(dest) = e.path.last().copied() else { continue };
+            if e.dead || e.path_i >= e.path.len() || e.kind.is_naval() {
+                continue;
+            }
+            let mut from = e.pos;
+            let clear = e.path[e.path_i..].iter().all(|p| {
+                let ok = self.map.line_clear(&self.blocked, tile(from), tile(*p));
+                from = *p;
+                ok
+            });
+            if !clear {
+                self.entities[i].path.clear();
+                self.entities[i].path_i = 0;
+                self.path_unit_to_point(i, dest);
+            }
         }
     }
 
@@ -3745,7 +3864,7 @@ impl Game {
             .map(|t| *t != Terrain::Water)
             .collect();
         for e in &self.entities {
-            if e.dead || !e.kind.blocks() {
+            if e.dead || !(e.kind.blocks() || e.locked) {
                 continue;
             }
             let min = e.footprint_min();
@@ -5285,6 +5404,94 @@ mod tests {
             g.map.find_path(&g.blocked, inside, outside).is_some(),
             "gate did not let a path through"
         );
+
+        // Lock it while a soldier is on the way through: nobody gets out.
+        let gate = g.buildings_of(0, Kind::Gate)[0];
+        let centre = |t: (i32, i32)| vec2(t.0 as f32 + 0.5, t.1 as f32 + 0.5);
+        let man = g.spawn_unit(Kind::Militia, 0, centre(inside));
+        g.issue_command(&[man], Command::Move(centre(outside)), 0);
+        g.apply_order(1, Order::Lock { gates: vec![gate], locked: true });
+        assert!(!g.entity(gate).unwrap().locked, "an enemy locked the gate");
+        g.apply_order(0, Order::Lock { gates: vec![gate], locked: true });
+        assert!(g.map.find_path(&g.blocked, inside, outside).is_none());
+        g.spawn_building_at_center(Kind::TownCenter, 0, g.bases[1] + vec2(0.0, 12.0), true);
+        step(&mut g, 10.0);
+        let p = g.entity(man).unwrap().pos;
+        assert!(p.distance(centre(inside)) < 4.0, "walked through a locked gate to {p}");
+        g.apply_order(0, Order::Lock { gates: vec![gate], locked: false });
+        g.issue_command(&[man], Command::Move(centre(outside)), 0);
+        step(&mut g, 10.0);
+        assert!(g.entity(man).unwrap().pos.distance(centre(outside)) < 1.0);
+    }
+
+    #[test]
+    fn farmers_keep_the_farm_they_were_given() {
+        let mut g = Game::new(6);
+        let base = g.bases[0];
+        let near = g.find_spot_near(Kind::Farm, base).unwrap();
+        g.spawn_building(Kind::Farm, 0, near, true);
+        g.rebuild_blocked();
+        let far = g.find_spot_near(Kind::Farm, base + vec2(6.0, 6.0)).unwrap();
+        let far = g.spawn_building(Kind::Farm, 0, far, true);
+        g.rebuild_blocked();
+        let v = g.units_of(0, Kind::Villager)[0];
+        // Even with a full load of wood on their back.
+        g.entity_mut(v).unwrap().carry = 50;
+        g.entity_mut(v).unwrap().carry_res = Some(Res::Wood);
+        g.issue_command(&[v], Command::Gather(far), 0);
+        let food = g.players[0].resources[Res::Food.idx()];
+        for _ in 0..90 {
+            step(&mut g, 1.0);
+            assert_eq!(g.entity(v).unwrap().task.target, Some(far), "left the assigned farm");
+        }
+        assert!(g.players[0].resources[Res::Food.idx()] > food);
+    }
+
+    #[test]
+    fn deleting_refunds_only_what_was_not_built() {
+        let mut g = Game::new(12);
+        g.players[0].resources = [1000; 4];
+        let base = g.bases[0];
+        let tile = g.find_spot_near(Kind::Barracks, base).unwrap();
+        let b = g.place_building(Kind::Barracks, 0, tile).unwrap();
+        g.apply_order(1, Order::Delete(vec![b]));
+        assert!(g.entity(b).is_some(), "an enemy deleted it");
+        // The same id twice must not pay twice.
+        g.apply_order(0, Order::Delete(vec![b, b]));
+        assert!(g.entity(b).is_none());
+        assert_eq!(g.players[0].resources, [1000; 4], "cancelling was not refunded");
+        g.update(1.0 / 30.0);
+        assert!(g.can_place(Kind::Barracks, tile), "the ground was not cleared");
+
+        let b = g.spawn_building(Kind::Barracks, 0, tile, true);
+        assert!(g.train(b, Kind::Militia));
+        let ship = g.spawn_unit(Kind::TransportShip, 0, base);
+        let man = g.units_of(0, Kind::Villager)[0];
+        g.apply_order(0, Order::Delete(vec![b, ship, man]));
+        assert!([b, ship, man].iter().all(|id| g.entity(*id).is_none()));
+        assert_eq!(g.players[0].resources, [1000; 4], "only the queued Militia is refunded");
+
+        let tc = g.buildings_of(0, Kind::TownCenter)[0];
+        g.apply_order(0, Order::Delete(vec![tc]));
+        assert!(g.entity(tc).is_some(), "the last Town Center must stay");
+    }
+
+    #[test]
+    fn builders_move_on_when_a_foundation_is_cancelled() {
+        let mut g = Game::new(13);
+        g.players[0].resources = [1000; 4];
+        let base = g.bases[0];
+        let mut houses = Vec::new();
+        for _ in 0..2 {
+            let tile = g.find_spot_near(Kind::House, base).unwrap();
+            houses.push(g.place_building(Kind::House, 0, tile).unwrap());
+        }
+        let v = g.units_of(0, Kind::Villager)[0];
+        g.issue_command(&[v], Command::Build(houses[0]), 0);
+        g.issue_command(&[v], Command::Build(houses[1]), 0);
+        g.apply_order(0, Order::Delete(vec![houses[0]]));
+        step(&mut g, 40.0);
+        assert!(g.entity(houses[1]).unwrap().is_complete_building());
     }
 
     #[test]

@@ -8,7 +8,7 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 
 - Isometric 64×64 map with forests, berry bushes, gold and stone mines, water and fog of war.
 - Four resources (food, wood, gold, stone), villager gathering with carry capacity and drop-off at Town Centers.
-- Buildings: Town Center, House, **Farm**, **Barracks**, **Archery Range**, **Stable**, **Siege Workshop**, **Temple**, Watch Tower (a stone-powered defensive tower), Dock, and **Walls and Gates** you can drag to enclose an area. Foundations are constructed by villagers and block movement; gates are doorways anyone can pass.
+- Buildings: Town Center, House, **Farm**, **Barracks**, **Archery Range**, **Stable**, **Siege Workshop**, **Temple**, Watch Tower (a stone-powered defensive tower), Dock, and **Walls and Gates** you can drag to enclose an area. Foundations are constructed by villagers and block movement; gates are doorways anyone can pass until you lock them, which shuts them to everyone.
 - **Farms**: a renewable food source (60 wood) that villagers work, so you never run dry on a map without fish.
 - **Military buildings**: Barracks trains Militia and Spearmen; Archery Range trains Archers and Horse Archers; Stable trains Knights and Horse Carriages; Siege Workshop trains Battering Rams and Catapults.
 - **Five soldier types**: Militia (all-round melee), Archer (ranged), Spearman (braces to deal double damage to cavalry), Knight (heavy fast cavalry) and Horse Archer (fast ranged cavalry).
@@ -25,13 +25,14 @@ A playable isometric real-time strategy game in the spirit of **Age of Empires**
 - Unit production queues, rally points, population limits and four ages (Dark → Feudal → Castle → Imperial) that upgrade newly trained units. Rally a Town Center onto a resource and new villagers start gathering it.
 - Combat with melee and projectile attacks, armor, Town Center and Watch Tower arrow fire, health bars and death.
 - Computer opponent that gathers, builds houses, military production buildings and towers, expands to a second Town Center, trains villagers and soldiers, advances ages and sends attack waves.
-- **Campaign with six missions** (conquest, survival and economy objectives), each on its own map, with progressive unlocking and a level-select screen, plus skirmish on a chosen map.
+- **Delete and cancel**: remove your own units, ships and buildings, or cancel a construction and get back the unbuilt share of its price. Your last Town Center cannot be deleted.
+- **Campaign with fourteen missions** (conquest, survival and economy objectives), eight of them retelling historical battles, with a story before each one, each on its own map, with progressive unlocking and a level-select screen, plus skirmish on a chosen map.
 - Full HUD: resource bar, objective banner, selection details, contextual command buttons with hotkeys, production queue, minimap, notices, pause/help/end screens. The alarm notices when your buildings are under attack.
 - **Repairs**: villagers can mend damaged buildings and military vehicles (right-click your own damaged building, siege engine or war carriage) at the cost of half its original price in resources, so a tower that survived a raid is not permanently weakened. Computer opponents repair too when they have spare villagers.
 - In-game Escape menu: resume, save the game, load a saved game from the save list, or view your stats (also reachable from the ≡ button next to pause).
 - Quality-of-life controls: number-key control groups, double-click to select all units of a type on screen, idle-villager cycling, box select, Shift-additive selection and an adjustable HUD text size (Ctrl + = / Ctrl + -).
 - Save and load the complete game state (F5 / F9) to timestamped `savegame-*.json` files; the title screen has a **LOAD GAME** menu listing every save, and campaign progress is kept in `campaign.json`.
-- Procedurally synthesised sound effects (selection, commands, chopping, building, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) and two looping music tracks (a calm menu theme and a marching battle theme), all generated in code with a mute toggle – no audio files needed.
+- Procedurally synthesised sound effects (selection, commands, chopping, mining, building, collapsing buildings, combat clashes and bow shots, training, age-ups, separate alarms when your buildings or your units are attacked, victory/defeat) and two looping music tracks (a calm menu theme and a marching battle theme), all generated in code with a mute toggle – no audio files needed.
 - Deterministic world generation from a seed (so tests are reproducible).
 
 ## Requirements
@@ -76,6 +77,8 @@ The first build downloads macroquad from crates.io. A 1280×800 window opens.
 | E (military building selected) | Train your people's unique unit |
 | Q / W / E (Blacksmith), Q (Market) | Research |
 | X | Stop selected units |
+| Delete / Backspace | Delete the selection, or cancel a construction |
+| L (Gate selected) | Lock / unlock the gate |
 | Space + drag | Pan the map |
 | P | Pause |
 | M | Mute/unmute sound |
@@ -109,6 +112,14 @@ Choose **CAMPAIGN** on the title screen. Winning a mission unlocks the next one;
 | 4 | River Crossing | Destroy the fortified enemy Town Center |
 | 5 | Imperial Ambition | Crush the red capital |
 | 6 | Last Stand | Survive 7 minutes with two Town Centers |
+| 7 | Hastings, 1066 | Destroy the English Town Center |
+| 8 | Kalka River, 1223 | Destroy the enemy Town Center |
+| 9 | Mansurah, 1250 | Survive 8 minutes |
+| 10 | White Stone Moscow, 1367 | Stockpile 500 stone |
+| 11 | Orleans, 1429 | Destroy the English Town Center |
+| 12 | The Great Siege, 1565 | Survive 10 minutes |
+| 13 | Sekigahara, 1600 | Destroy the enemy Town Center |
+| 14 | Crossing the Delaware, 1776 | Destroy the enemy Town Center |
 
 **SKIRMISH** lets you pick one of four maps (Twin Lakes, The Great Sea, Archipelago, Riverlands) or a Random Map, the number of computer opponents (1, 2 or 3) and an opponent difficulty (easy, medium or hard), then starts a match with the standard rules instead.
 
