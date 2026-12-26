@@ -21,7 +21,10 @@ at `~/dev/dinukasal.github.io`. Pushing this repo does not deploy anything.
 
 v2 (game page + multiplayer WebSocket) runs on the GPU PC in the Docker
 container `age-of-rust`, port 8791, files in `~/age-of-rust`. GitHub Pages cannot
-host it. To update it:
+host it. It is public at https://aoe.welandapola.com through the Cloudflare tunnel
+(managed in the Cloudflare dashboard, to `localhost:8791`), and the page on
+dinuka.blog connects to it for multiplayer. Always deploy both together: players
+on different builds drift apart. To update it:
 
 1. Run `cargo test`, `bun test server` and `./web.sh --build`.
 2. `rsync -aR server/server.ts web/index.html web/aoe.wasm web/mq_js_bundle.js <gpu-pc>:age-of-rust/`

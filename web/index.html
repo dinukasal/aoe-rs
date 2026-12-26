@@ -125,12 +125,13 @@
             return Date.now();
           };
           // Multiplayer bridge, matching src/net.rs. The game server normally
-          // serves this page too; set window.AOE_SERVER ("wss://host/ws") when
-          // the page is hosted somewhere else.
+          // serves this page too. The copy on GitHub Pages (dinuka.blog) uses
+          // the public one; set window.AOE_SERVER ("wss://host/ws") elsewhere.
           var ws = null, inbox = [];
           importObject.env.aoe_ws_open = function () {
             importObject.env.aoe_ws_close();
             var url = window.AOE_SERVER ||
+              (/(^|\.)dinuka\.blog$/.test(location.hostname) && "wss://aoe.welandapola.com/ws") ||
               (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
             inbox = [];
             var mine = (ws = new WebSocket(url));
